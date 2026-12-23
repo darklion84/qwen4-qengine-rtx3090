@@ -1,0 +1,925 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BetterBench — qwen4-35b-a3b-kf4-qengine</title>
+<style>
+  :root {
+    color-scheme:light;
+    --page:#f6f7f9; --surface:#fff; --surface-2:#fff;
+    --ink:#16171c; --ink-2:#454957; --muted:#626775;
+    --grid:#ebecf0; --axis:#c6c9d2; --border:#dadde4; --hover:#13152708;
+    --s1:#d73250; --s2:#087da9; --dot:#545869; --tip-bg:#fff;
+    --s1-mid:color-mix(in srgb,var(--s1) 70%,var(--surface));
+    --s1-band:color-mix(in srgb,var(--s1) 17%,transparent);
+    --s2-wash:color-mix(in srgb,var(--s2) 15%,transparent);
+    --display:"Avenir Next","Segoe UI",system-ui,sans-serif;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+    --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+    --shadow:0 2px 4px #00000009;
+  }
+  @media screen {
+    :root:not([data-theme="light"]) {
+      color-scheme:dark;
+      --page:#101115; --surface:#141519; --surface-2:#212329;
+      --ink:#f6f6f8; --ink-2:#c5c7d0; --muted:#9b9fab;
+      --grid:#292b32; --axis:#454852; --border:#31333b; --hover:#ffffff09;
+      --s1:#ff586c; --s2:#3dbbea; --dot:#c9ccd5; --tip-bg:#24262d;
+    }
+  }
+  * { box-sizing:border-box; }
+  body { background:var(--page); color:var(--ink); font:14px/1.5 var(--sans);
+         margin:0; padding:22px 3vw 56px; -webkit-font-smoothing:antialiased; }
+  .wrap { max-width:1320px; margin:auto; display:flex; flex-direction:column; gap:14px; }
+  header { overflow-wrap:anywhere; }
+  .identity, .brand, .origin, .runbar {
+    display:flex; align-items:center; flex-wrap:wrap; }
+  .identity { gap:10px; padding-bottom:14px; border-bottom:1px solid var(--border); }
+  .brand { gap:8px; font:700 18px/1.2 var(--display); letter-spacing:-.03em; }
+  .brand svg { width:29px; height:23px; fill:var(--s1); }
+  .brand small, .origin { font:12px/1.5 var(--mono); color:var(--muted); letter-spacing:0; }
+  .origin { margin-left:auto; gap:4px 20px; }
+  #theme { color:var(--ink-2); border:1px solid var(--border); border-radius:8px;
+           background:var(--surface); padding:6px; cursor:pointer; margin-left:6px; }
+  #theme:hover { background:var(--surface-2); color:var(--ink); }
+  #theme:focus-visible { outline:2px solid var(--s2); outline-offset:3px; }
+  #theme svg { display:block; width:17px; height:17px; fill:none; stroke:currentColor;
+               stroke-width:1.7; stroke-linecap:round; }
+  [data-theme="light"] #theme .sun, #theme .moon { display:none; }
+  [data-theme="light"] #theme .moon { display:block; }
+  h1 { font:700 clamp(26px,3vw,38px)/1.17 var(--sans); letter-spacing:-.03em;
+       margin:19px 0 10px; text-wrap:balance; }
+  .runbar { gap:5px 16px; margin-top:10px; }
+  .chip { font-size:12px; color:var(--muted); display:inline-flex; align-items:center;
+          gap:6px; max-width:100%; }
+  .chip code { font:11.5px var(--mono); }
+  .swatch { width:9px; height:9px; border-radius:2px; flex:none; }
+  .finding { margin:15px 0 2px; font-size:15px; line-height:1.55; color:var(--ink-2);
+             text-wrap:pretty; }
+  .finding strong { color:var(--ink); font-weight:600; }
+  @media (max-width:800px) {
+    .origin { order:3; width:100%; font-size:11px; }
+    #theme { margin-left:auto; }
+    .runbar { gap:4px 12px; }
+    .finding { font-size:14px; }
+  }
+  .thin { color:var(--muted); cursor:help; font-weight:400; padding-left:1px; }
+  .tiles { display:flex; flex-wrap:wrap; gap:12px; }
+  .tile { container-type:inline-size; flex:1 1 185px; min-width:0; overflow-wrap:anywhere;
+          background:linear-gradient(160deg,var(--surface-2),color-mix(in srgb,var(--surface-2) 52%,var(--surface)));
+          border:1px solid var(--border); border-radius:10px; padding:15px 16px;
+          display:flex; flex-direction:column; gap:4px; box-shadow:var(--shadow); }
+  .tile .label { color:var(--ink-2); font-size:13px; font-weight:500; }
+  .reading { display:flex; align-items:center; flex-wrap:wrap; gap:4px; justify-content:space-between; }
+  .tile .val { font:600 clamp(28px,2.65vw,36px)/1.2 var(--display); letter-spacing:-.03em;
+               font-variant-numeric:tabular-nums; }
+  .tile .val small { font:400 13px var(--sans); color:var(--muted); letter-spacing:0; }
+  .tile .sub { font-size:12.5px; color:var(--muted); }
+  .profile { width:46px; height:24px; fill:var(--s1); }
+  .tile.latency .profile { fill:var(--s2); }
+  @container (max-width:186px) { .profile { display:none; } }
+  .charts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+  .charts > figure.wide,
+  .charts > figure:last-child:nth-child(odd) { grid-column:1 / -1; }
+  /* A paired figure (the composition stack beside the cache chart) keeps its
+     half-row even as the odd last child, instead of spanning full width. */
+  .charts > figure.pair:last-child { grid-column:auto; }
+  @supports (grid-template-rows: subgrid) {
+    .charts { row-gap:0; }
+    .charts > figure { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:subgrid; grid-row:span 4;
+                       gap:0; margin-bottom:14px; }
+    .charts > figure > .chartbox { margin-top:0; align-self:start; }
+    .charts > figure > .note { align-self:end; }
+  }
+  @media (max-width: 880px) { .charts { grid-template-columns:minmax(0,1fr); } }
+  figure { margin:0; background:var(--surface); border:1px solid var(--border);
+           border-radius:10px; padding:17px 18px 13px; box-shadow:var(--shadow);
+           display:flex; flex-direction:column; gap:2px; min-width:0; }
+  figcaption { display:flex; flex-direction:column; gap:4px; margin-bottom:10px; }
+  figcaption .t { font:600 17px/1.3 var(--display); letter-spacing:-.012em; }
+  figcaption .d { font-size:13px; color:var(--ink-2); max-width:76ch; line-height:1.5; }
+  .legend { display:flex; gap:6px 18px; flex-wrap:wrap; margin:0 0 5px; align-content:flex-start; }
+  .legend:empty { margin:0; }
+  .legend > span { font-size:12px; color:var(--ink-2);
+                   display:inline-flex; align-items:center; gap:7px; }
+  .key-line { width:14px; height:2px; border-radius:1px; flex:none; }
+  .key-tick { width:2px; height:11px; border-radius:1px; flex:none; }
+  .key-range { flex:none; overflow:visible; }
+  .key-range line { stroke:var(--axis); stroke-width:1.5; stroke-linecap:round; }
+  .key-range circle { fill:var(--dot); stroke:var(--surface); stroke-width:1; }
+  .chartbox { position:relative; width:100%; min-height:40px; margin-top:auto; }
+  .chartbox svg { display:block; overflow:visible; }
+  .note { font-size:12px; color:var(--muted); margin:12px 0 0; line-height:1.5; }
+  .note:empty { margin:0; }
+
+  text { font-family:var(--mono); }
+  .tick { font-size:10.5px; fill:var(--muted); font-variant-numeric:tabular-nums; }
+  .axtitle { font-size:10px; fill:var(--muted); letter-spacing:.08em; }
+  .lab { font-family:var(--sans); font-size:13px; fill:var(--ink-2); }
+  .val { font-size:12px; fill:var(--ink); font-variant-numeric:tabular-nums; }
+  .val.dim { fill:var(--ink-2); }
+  .endlab { font-size:11.5px; fill:var(--ink); font-weight:600;
+            font-variant-numeric:tabular-nums; }
+  .endname { font-size:10.5px; fill:var(--muted); }
+  .reflab { font-size:10.5px; fill:var(--ink-2); }
+  .gridline { stroke:var(--grid); stroke-width:1; shape-rendering:crispEdges; }
+  .baseline { stroke:var(--axis); stroke-width:1; shape-rendering:crispEdges; }
+  .refline { stroke:var(--muted); stroke-width:1; stroke-dasharray:3 4; }
+  .cross { stroke:var(--axis); stroke-width:1; }
+  .hoverband { fill:var(--hover); }
+  .strack { stroke:var(--axis); stroke-width:1.5; stroke-linecap:round; }
+  .sdot { fill:var(--dot); stroke:var(--surface); stroke-width:1.25; }
+
+  .tip { position:absolute; pointer-events:none; opacity:0; transform:translateY(2px);
+         transition:opacity .12s ease, transform .12s ease;
+         z-index:5; background:var(--tip-bg); border:1px solid var(--border);
+         border-radius:8px; padding:9px 11px; box-shadow:0 6px 24px rgba(0,0,0,.14);
+         font-family:var(--mono); font-size:11.5px; color:var(--ink);
+         white-space:nowrap; min-width:150px; }
+  .tip.on { opacity:1; transform:none; }
+  .tip .th { color:var(--muted); font-size:10px; letter-spacing:.08em;
+             text-transform:uppercase; margin-bottom:6px; }
+  .tip .row { display:flex; align-items:center; gap:14px; justify-content:space-between;
+              line-height:1.7; }
+  .tip .nm { display:inline-flex; align-items:center; gap:6px; color:var(--ink-2); }
+  .tip b { font-weight:600; font-variant-numeric:tabular-nums; }
+  .tip .sep { height:1px; background:var(--border); margin:5px 0; }
+
+  details { background:var(--surface); border:1px solid var(--border);
+            border-radius:12px; padding:0 20px; box-shadow:var(--shadow); }
+  summary { cursor:pointer; padding:16px 0; font-size:14.5px; font-weight:600;
+            list-style:none; display:flex; align-items:center; gap:9px; }
+  summary::-webkit-details-marker { display:none; }
+  summary::before { content:"\25B8"; color:var(--muted); font-family:var(--mono); }
+  details[open] summary::before { content:"\25BE"; }
+  summary:focus-visible { outline:2px solid var(--s1); outline-offset:3px; border-radius:4px; }
+  .tscroll { overflow-x:auto; padding-bottom:14px; }
+  table { border-collapse:collapse; width:100%; font-size:12.5px; font-family:var(--mono);
+          font-variant-numeric:tabular-nums; margin-bottom:14px; }
+  caption { text-align:left; font-family:var(--sans); font-size:13px; font-weight:600;
+            color:var(--ink); padding:12px 0 8px; }
+  th, td { padding:7px 12px 7px 0; text-align:right; white-space:nowrap; vertical-align:middle; }
+  th:first-child, td:first-child { text-align:left; }
+  thead th { color:var(--muted); font-weight:500; font-size:10.5px; letter-spacing:.07em;
+             text-transform:uppercase; border-bottom:1px solid var(--axis); }
+  tbody tr + tr td { border-top:1px solid var(--grid); }
+  tbody tr:hover td { background:var(--hover); }
+  tbody td:first-child { color:var(--ink-2); }
+  .spark { display:inline-block; vertical-align:middle; overflow:visible; }
+  .sp-track { stroke:var(--axis); stroke-width:1.5; stroke-linecap:round; }
+  .sp-iqr { fill:var(--s1-mid); opacity:.55; }
+  .sp-dot { fill:var(--dot); stroke:var(--surface); stroke-width:1; }
+  .sp-med { stroke:var(--s1); stroke-width:2; stroke-linecap:round; }
+
+  footer { font-size:12.5px; color:var(--muted); border-top:1px solid var(--border);
+           padding-top:16px; }
+  footer code { font-family:var(--mono); font-size:12px; color:var(--ink-2); }
+  noscript p { font-size:13px; color:var(--ink-2); }
+  @media (min-width: 661px) and (max-width: 1066px) {
+    .tile { flex-basis:28%; }
+  }
+  @media (max-width: 660px) {
+    .tiles { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+    .tile { padding:13px; }
+    .tile .val { font-size:25px; }
+    .profile { display:none; }
+    .tile:last-child:nth-child(odd) { grid-column:1 / -1; }
+  }
+  @media (max-width: 520px) {
+    body { padding:24px 16px 56px; }
+    figure { padding:16px 14px 14px; }
+    details { padding:0 14px; }
+  }
+  @media print {
+    #theme { display:none; }
+    figure, .tiles, tr { break-inside:avoid; }
+    body { padding:0; background:white; }
+    .charts { display:block; }
+    figure { display:block; margin-bottom:12px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition:none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+      <div class="identity">
+        <div class="brand">
+          <svg viewBox="0 0 32 24" aria-hidden="true"><path d="M0 21 4 11H10L6 21ZM9 21 15 6H21L15 21ZM18 21 26 1H32L24 21Z"/></svg>
+          BetterBench <small>v26.12.2.2</small>
+        </div>
+        <div class="origin"><span>Run from · home-pc</span><span class="date">2026-12-23T12:55:50+0100</span></div>
+        <button hidden id="theme" type="button" aria-label="Switch to light mode">
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+            <path class="moon" d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
+          </svg>
+        </button>
+      </div>
+      <h1>qwen4-35b-a3b-kf4-qengine</h1>
+    <div class="runbar"><span class="chip"><code>http://localhost:8080/v1</code></span><span class="chip">corpus v1.0</span><span class="chip">20 passes/cat</span><span class="chip">temp 0.7</span><span class="chip">cold prefix cache (nonce)</span><span class="chip">phases: decode, prefill, concurrency, cache</span><span class="chip">524,288 tok context</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>gpu: RTX 3090 24GB, 252 W</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>engine: QEngine 2.6.1 + local patches, build-copy24</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>quant: KF4-DenseINT8</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>thinking: on</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>vector: on</span></div>
+    <p class="finding"><strong>Math</strong> had the fastest median decode rate at <strong>472.4 tok/s</strong>. Total throughput peaked at <strong>329.2 tok/s</strong> with <strong>4</strong> concurrent requests.</p>
+  </header>
+  <section class="tiles">
+      <div class="tile">
+        <span class="label">Combined decode</span>
+        <div class="reading">
+          <span class="val">361.2 <small>tok/s</small></span>
+          <svg class="profile" role="img" viewBox="0 0 48 24"><title>chat: 326.1 tok/s, code: 392.5 tok/s, file edit: 394.4 tok/s, json: 459.3 tok/s, math: 472.4 tok/s, prose: 250.8 tok/s, reasoning: 309.9 tok/s, summarization: 355.4 tok/s</title><rect x="0.00" y="7.43" width="4.20" height="16.57" rx="1" opacity="0.83"/><rect x="6.00" y="4.06" width="4.20" height="19.94" rx="1" opacity="0.90"/><rect x="12.00" y="3.96" width="4.20" height="20.04" rx="1" opacity="0.91"/><rect x="18.00" y="0.66" width="4.20" height="23.34" rx="1" opacity="0.98"/><rect x="24.00" y="0.00" width="4.20" height="24.00" rx="1" opacity="1.00"/><rect x="30.00" y="11.26" width="4.20" height="12.74" rx="1" opacity="0.74"/><rect x="36.00" y="8.25" width="4.20" height="15.75" rx="1" opacity="0.81"/><rect x="42.00" y="5.94" width="4.20" height="18.06" rx="1" opacity="0.86"/></svg>
+        </div>
+        <span class="sub">Weighted across categories</span>
+      </div>
+      <div class="tile latency">
+        <span class="label">Combined update p99</span>
+        <div class="reading">
+          <span class="val">16.5 <small>ms</small></span>
+          <svg class="profile" role="img" viewBox="0 0 48 24"><title>chat: 13.9 ms, code: 20.3 ms, file edit: 21.2 ms, json: 19.7 ms, math: 18.3 ms, prose: 10.4 ms, reasoning: 11.4 ms, summarization: 14.9 ms</title><rect x="0.00" y="8.20" width="4.20" height="15.80" rx="1" opacity="0.81"/><rect x="6.00" y="0.97" width="4.20" height="23.03" rx="1" opacity="0.97"/><rect x="12.00" y="0.00" width="4.20" height="24.00" rx="1" opacity="1.00"/><rect x="18.00" y="1.64" width="4.20" height="22.36" rx="1" opacity="0.96"/><rect x="24.00" y="3.31" width="4.20" height="20.69" rx="1" opacity="0.92"/><rect x="30.00" y="12.24" width="4.20" height="11.76" rx="1" opacity="0.72"/><rect x="36.00" y="11.04" width="4.20" height="12.96" rx="1" opacity="0.74"/><rect x="42.00" y="7.06" width="4.20" height="16.94" rx="1" opacity="0.83"/></svg>
+        </div>
+        <span class="sub">Gap between stream updates</span>
+      </div>
+      <div class="tile latency">
+        <span class="label">Combined TTFT p50</span>
+        <div class="reading">
+          <span class="val">65 <small>ms</small></span>
+          <svg class="profile" role="img" viewBox="0 0 48 24"><title>chat: 76.0 ms, code: 64.3 ms, file edit: 75.8 ms, json: 64.3 ms, math: 62.3 ms, prose: 63.1 ms, reasoning: 64.3 ms, summarization: 66.1 ms</title><rect x="0.00" y="0.00" width="4.20" height="24.00" rx="1" opacity="1.00"/><rect x="6.00" y="3.69" width="4.20" height="20.31" rx="1" opacity="0.91"/><rect x="12.00" y="0.05" width="4.20" height="23.95" rx="1" opacity="0.99"/><rect x="18.00" y="3.68" width="4.20" height="20.32" rx="1" opacity="0.91"/><rect x="24.00" y="4.32" width="4.20" height="19.68" rx="1" opacity="0.90"/><rect x="30.00" y="4.08" width="4.20" height="19.92" rx="1" opacity="0.90"/><rect x="36.00" y="3.69" width="4.20" height="20.31" rx="1" opacity="0.91"/><rect x="42.00" y="3.11" width="4.20" height="20.89" rx="1" opacity="0.92"/></svg>
+        </div>
+        <span class="sub">First token, single stream</span>
+      </div>
+      <div class="tile">
+        <span class="label">Total at 8 concurrent</span>
+        <div class="reading">
+          <span class="val">328.2 <small>tok/s</small></span>
+          <svg class="profile" role="img" viewBox="0 0 48 24"><title>Concurrency 1: 327.6 tok/s, Concurrency 2: 328.0 tok/s, Concurrency 4: 329.2 tok/s, Concurrency 8: 328.2 tok/s</title><rect x="0.00" y="0.12" width="8.40" height="23.88" rx="1" opacity="0.99"/><rect x="12.00" y="0.09" width="8.40" height="23.91" rx="1" opacity="0.99"/><rect x="24.00" y="0.00" width="8.40" height="24.00" rx="1" opacity="1.00"/><rect x="36.00" y="0.07" width="8.40" height="23.93" rx="1" opacity="0.99"/></svg>
+        </div>
+        <span class="sub">48 of 48 requests succeeded</span>
+      </div>
+      <div class="tile">
+        <span class="label">Prefill at 64,000 tokens</span>
+        <div class="reading">
+          <span class="val">6,775 <small>tok/s</small></span>
+          <svg class="profile" role="img" viewBox="0 0 48 24"><title>2,000 tokens: 5,445.6 tok/s, 8,000 tokens: 6,988.5 tok/s, 16,000 tokens: 6,974.1 tok/s, 32,000 tokens: 6,866.7 tok/s, 64,000 tokens: 6,774.7 tok/s</title><rect x="0.00" y="5.30" width="6.72" height="18.70" rx="1" opacity="0.88"/><rect x="9.60" y="0.00" width="6.72" height="24.00" rx="1" opacity="1.00"/><rect x="19.20" y="0.05" width="6.72" height="23.95" rx="1" opacity="0.99"/><rect x="28.80" y="0.42" width="6.72" height="23.58" rx="1" opacity="0.99"/><rect x="38.40" y="0.73" width="6.72" height="23.27" rx="1" opacity="0.98"/></svg>
+        </div>
+        <span class="sub">Median prompt processing</span>
+      </div>
+  </section>
+<noscript><p>Charts need JavaScript — the full numbers are in the tables below.</p></noscript>
+  <section class="charts">
+  <figure>
+    <figcaption>
+      <span class="t">Decode throughput by category</span>
+      <span class="d">Median single-stream token rate. The dashed line marks the weighted score.</span>
+    </figcaption>
+    <div class="legend"><span><span class="swatch" style="background:var(--s1)"></span>Median</span><span><svg class="key-range" viewBox="0 0 22 10" width="22" height="10" aria-hidden="true"><line x1="2" x2="20" y1="5" y2="5"/><circle cx="3" cy="5" r="2"/><circle cx="9" cy="5" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="19" cy="5" r="2"/></svg>Individual passes</span></div>
+    <div class="chartbox" id="cb-decode"></div>
+    <p class="note"></p>
+  </figure>
+  <figure>
+    <figcaption>
+      <span class="t">Stream-update gap by category</span>
+      <span class="d">Time between batches of tokens. Lower values mean shorter pauses. Batch sizes can vary across servers.</span>
+    </figcaption>
+    <div class="legend"><span><span class="swatch" style="background:var(--s1)"></span>Median gap</span><span><span class="swatch" style="background:var(--s2)"></span>99th percentile</span></div>
+    <div class="chartbox" id="cb-itl"></div>
+    <p class="note"></p>
+  </figure>
+  <figure>
+    <figcaption>
+      <span class="t">Aggregate throughput under concurrency</span>
+      <span class="d">Total token rate and median rate per request as simultaneous requests increase.</span>
+    </figcaption>
+    <div class="legend"><span><span class="key-line" style="background:var(--s1)"></span>Total</span><span><span class="key-line" style="background:var(--s2)"></span>Per request</span><span><span class="swatch" style="background:var(--s2-wash)"></span>Request range</span></div>
+    <div class="chartbox" id="cb-conc"></div>
+    <p class="note"></p>
+  </figure>
+  <figure>
+    <figcaption>
+      <span class="t">Time to first token under concurrency</span>
+      <span class="d">Typical and long waits for the first token. With few requests, p99 can reflect a single delay.</span>
+    </figcaption>
+    <div class="legend"><span><span class="key-line" style="background:var(--s1)"></span>Median</span><span><span class="key-line" style="background:var(--s2)"></span>99th percentile</span></div>
+    <div class="chartbox" id="cb-ttft"></div>
+    <p class="note"></p>
+  </figure>
+  <figure class="wide">
+    <figcaption>
+      <span class="t">Prompt processing throughput by depth</span>
+      <span class="d">Prompt tokens divided by time to first token at each input length.</span>
+    </figcaption>
+    <div class="legend"><span><span class="key-line" style="background:var(--s1)"></span>median</span><span><span class="swatch" style="background:var(--s1-band)"></span>1% low → 99% high</span></div>
+    <div class="chartbox" id="cb-prefill"></div>
+    <p class="note"></p>
+  </figure>
+  <figure>
+    <figcaption>
+      <span class="t">Time to first token and cache hit rate by turn</span>
+      <span class="d">Turn 1 is the cold seed; every later turn replays the full history, replies included. Growing prompts whose TTFT stays flat show the prefix cache paying off.</span>
+    </figcaption>
+    <div class="legend"><span><span class="key-line" style="background:var(--s1)"></span>median TTFT</span><span><span class="swatch" style="background:var(--s1-band)"></span>session range</span><span><span class="key-line" style="background:var(--s2)"></span>cache hit %</span></div>
+    <div class="chartbox" id="cb-cache"></div>
+    <p class="note">Turn 1 (463 ms, cold) is not on the TTFT line — plotting it would flatten every warm turn against the axis.</p>
+  </figure>
+  <figure class="pair">
+    <figcaption>
+      <span class="t">Prompt composition by turn</span>
+      <span class="d">Each bar is one turn's prompt, split into tokens reused from the prefix cache and tokens newly prefilled. Turn 1 is all new; the bar then grows by roughly the new segment.</span>
+    </figcaption>
+    <div class="legend"><span><span class="swatch" style="background:var(--s1-band)"></span>cached (reused)</span><span><span class="swatch" style="background:var(--s2)"></span>newly prefilled</span></div>
+    <div class="chartbox" id="cb-cache-stack"></div>
+    <p class="note"></p>
+  </figure>
+  </section>
+  <details open>
+    <summary>Full numbers</summary>
+    <div class="tscroll">
+      <table>
+        <caption>Single-stream, batch = 1 · several tokens per stream update</caption>
+        <thead><tr><th>category</th><th>passes</th><th>TTFT p50</th><th>TTFT p99</th><th>update p50 (ms)</th><th>update p99 (ms)</th><th>tok/update</th><th>decode med</th><th>spread</th><th>±IQR</th><th>CV</th></tr></thead>
+        <tbody>
+<tr><td>chat</td><td>20</td><td>76.0</td><td>85.8<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>7.7</td><td>13.9</td><td>2.52</td><td>326.1</td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="20 passes: min 258.8, median 326.1, max 355.3 t/s"><title>20 passes: min 258.8, median 326.1, max 355.3 t/s</title><line class="sp-track" x1="12.2" x2="31.2" y1="7" y2="7"/><rect class="sp-iqr" x="16.5" y="4" width="11.5" height="6" rx="3"/><circle class="sp-dot" cx="12.2" cy="7" r="1.9"/><circle class="sp-dot" cx="12.4" cy="7" r="1.9"/><circle class="sp-dot" cx="13.0" cy="7" r="1.9"/><circle class="sp-dot" cx="13.7" cy="7" r="1.9"/><circle class="sp-dot" cx="13.8" cy="7" r="1.9"/><circle class="sp-dot" cx="17.3" cy="7" r="1.9"/><circle class="sp-dot" cx="18.2" cy="7" r="1.9"/><circle class="sp-dot" cx="21.4" cy="7" r="1.9"/><circle class="sp-dot" cx="24.7" cy="7" r="1.9"/><circle class="sp-dot" cx="24.9" cy="7" r="1.9"/><circle class="sp-dot" cx="26.0" cy="7" r="1.9"/><circle class="sp-dot" cx="26.6" cy="7" r="1.9"/><circle class="sp-dot" cx="27.1" cy="7" r="1.9"/><circle class="sp-dot" cx="27.6" cy="7" r="1.9"/><circle class="sp-dot" cx="27.8" cy="7" r="1.9"/><circle class="sp-dot" cx="28.4" cy="7" r="1.9"/><circle class="sp-dot" cx="29.7" cy="7" r="1.9"/><circle class="sp-dot" cx="29.8" cy="7" r="1.9"/><circle class="sp-dot" cx="31.1" cy="7" r="1.9"/><circle class="sp-dot" cx="31.2" cy="7" r="1.9"/><line class="sp-med" x1="25.5" x2="25.5" y1="1.5" y2="12.5"/></svg></td><td>58.1</td><td>11.1%</td></tr>
+<tr><td>code</td><td>20</td><td>64.3</td><td>84.5<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>8.0</td><td>20.3</td><td>3.16</td><td>392.5</td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="20 passes: min 259.2, median 392.5, max 537.2 t/s"><title>20 passes: min 259.2, median 392.5, max 537.2 t/s</title><line class="sp-track" x1="12.2" x2="67.1" y1="7" y2="7"/><rect class="sp-iqr" x="28.9" y="4" width="24.0" height="6" rx="3"/><circle class="sp-dot" cx="12.2" cy="7" r="1.9"/><circle class="sp-dot" cx="20.2" cy="7" r="1.9"/><circle class="sp-dot" cx="20.9" cy="7" r="1.9"/><circle class="sp-dot" cx="22.5" cy="7" r="1.9"/><circle class="sp-dot" cx="24.3" cy="7" r="1.9"/><circle class="sp-dot" cx="30.4" cy="7" r="1.9"/><circle class="sp-dot" cx="33.7" cy="7" r="1.9"/><circle class="sp-dot" cx="34.7" cy="7" r="1.9"/><circle class="sp-dot" cx="35.3" cy="7" r="1.9"/><circle class="sp-dot" cx="38.3" cy="7" r="1.9"/><circle class="sp-dot" cx="38.9" cy="7" r="1.9"/><circle class="sp-dot" cx="40.8" cy="7" r="1.9"/><circle class="sp-dot" cx="45.5" cy="7" r="1.9"/><circle class="sp-dot" cx="47.4" cy="7" r="1.9"/><circle class="sp-dot" cx="52.1" cy="7" r="1.9"/><circle class="sp-dot" cx="55.1" cy="7" r="1.9"/><circle class="sp-dot" cx="60.2" cy="7" r="1.9"/><circle class="sp-dot" cx="63.6" cy="7" r="1.9"/><circle class="sp-dot" cx="65.6" cy="7" r="1.9"/><circle class="sp-dot" cx="67.1" cy="7" r="1.9"/><line class="sp-med" x1="38.6" x2="38.6" y1="1.5" y2="12.5"/></svg></td><td>121.4</td><td>20.6%</td></tr>
+<tr><td>file edit</td><td>20</td><td>75.8</td><td>87.6<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>8.4</td><td>21.2</td><td>3.71</td><td>394.4</td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="20 passes: min 334.4, median 394.4, max 524.3 t/s"><title>20 passes: min 334.4, median 394.4, max 524.3 t/s</title><line class="sp-track" x1="27.1" x2="64.6" y1="7" y2="7"/><rect class="sp-iqr" x="34.2" y="4" width="11.5" height="6" rx="3"/><circle class="sp-dot" cx="27.1" cy="7" r="1.9"/><circle class="sp-dot" cx="27.2" cy="7" r="1.9"/><circle class="sp-dot" cx="30.7" cy="7" r="1.9"/><circle class="sp-dot" cx="31.2" cy="7" r="1.9"/><circle class="sp-dot" cx="32.3" cy="7" r="1.9"/><circle class="sp-dot" cx="34.8" cy="7" r="1.9"/><circle class="sp-dot" cx="35.2" cy="7" r="1.9"/><circle class="sp-dot" cx="36.8" cy="7" r="1.9"/><circle class="sp-dot" cx="37.5" cy="7" r="1.9"/><circle class="sp-dot" cx="38.6" cy="7" r="1.9"/><circle class="sp-dot" cx="39.2" cy="7" r="1.9"/><circle class="sp-dot" cx="42.6" cy="7" r="1.9"/><circle class="sp-dot" cx="43.1" cy="7" r="1.9"/><circle class="sp-dot" cx="43.9" cy="7" r="1.9"/><circle class="sp-dot" cx="44.2" cy="7" r="1.9"/><circle class="sp-dot" cx="50.2" cy="7" r="1.9"/><circle class="sp-dot" cx="50.5" cy="7" r="1.9"/><circle class="sp-dot" cx="58.6" cy="7" r="1.9"/><circle class="sp-dot" cx="62.6" cy="7" r="1.9"/><circle class="sp-dot" cx="64.6" cy="7" r="1.9"/><line class="sp-med" x1="38.9" x2="38.9" y1="1.5" y2="12.5"/></svg></td><td>58.4</td><td>13.7%</td></tr>
+<tr><td>json</td><td>20</td><td>64.3</td><td>83.0<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>9.0</td><td>19.7</td><td>4.02</td><td>459.3</td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="20 passes: min 343.6, median 459.3, max 651.4 t/s"><title>20 passes: min 343.6, median 459.3, max 651.4 t/s</title><line class="sp-track" x1="28.9" x2="89.7" y1="7" y2="7"/><rect class="sp-iqr" x="37.5" y="4" width="22.9" height="6" rx="3"/><circle class="sp-dot" cx="28.9" cy="7" r="1.9"/><circle class="sp-dot" cx="33.2" cy="7" r="1.9"/><circle class="sp-dot" cx="33.6" cy="7" r="1.9"/><circle class="sp-dot" cx="34.3" cy="7" r="1.9"/><circle class="sp-dot" cx="37.1" cy="7" r="1.9"/><circle class="sp-dot" cx="37.6" cy="7" r="1.9"/><circle class="sp-dot" cx="38.0" cy="7" r="1.9"/><circle class="sp-dot" cx="41.3" cy="7" r="1.9"/><circle class="sp-dot" cx="44.3" cy="7" r="1.9"/><circle class="sp-dot" cx="51.2" cy="7" r="1.9"/><circle class="sp-dot" cx="52.3" cy="7" r="1.9"/><circle class="sp-dot" cx="56.4" cy="7" r="1.9"/><circle class="sp-dot" cx="56.7" cy="7" r="1.9"/><circle class="sp-dot" cx="57.0" cy="7" r="1.9"/><circle class="sp-dot" cx="58.4" cy="7" r="1.9"/><circle class="sp-dot" cx="66.2" cy="7" r="1.9"/><circle class="sp-dot" cx="76.8" cy="7" r="1.9"/><circle class="sp-dot" cx="80.5" cy="7" r="1.9"/><circle class="sp-dot" cx="88.2" cy="7" r="1.9"/><circle class="sp-dot" cx="89.7" cy="7" r="1.9"/><line class="sp-med" x1="51.7" x2="51.7" y1="1.5" y2="12.5"/></svg></td><td>116.0</td><td>20.5%</td></tr>
+<tr><td>math</td><td>20</td><td>62.3</td><td>106.9<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>9.3</td><td>18.3</td><td>4.49</td><td>472.4</td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="20 passes: min 442.0, median 472.4, max 520.0 t/s"><title>20 passes: min 442.0, median 472.4, max 520.0 t/s</title><line class="sp-track" x1="48.3" x2="63.7" y1="7" y2="7"/><rect class="sp-iqr" x="51.7" y="4" width="6.8" height="6" rx="3"/><circle class="sp-dot" cx="48.3" cy="7" r="1.9"/><circle class="sp-dot" cx="48.7" cy="7" r="1.9"/><circle class="sp-dot" cx="49.5" cy="7" r="1.9"/><circle class="sp-dot" cx="51.1" cy="7" r="1.9"/><circle class="sp-dot" cx="51.3" cy="7" r="1.9"/><circle class="sp-dot" cx="51.9" cy="7" r="1.9"/><circle class="sp-dot" cx="53.4" cy="7" r="1.9"/><circle class="sp-dot" cx="53.6" cy="7" r="1.9"/><circle class="sp-dot" cx="53.7" cy="7" r="1.9"/><circle class="sp-dot" cx="54.2" cy="7" r="1.9"/><circle class="sp-dot" cx="54.4" cy="7" r="1.9"/><circle class="sp-dot" cx="55.2" cy="7" r="1.9"/><circle class="sp-dot" cx="55.4" cy="7" r="1.9"/><circle class="sp-dot" cx="58.2" cy="7" r="1.9"/><circle class="sp-dot" cx="58.5" cy="7" r="1.9"/><circle class="sp-dot" cx="58.7" cy="7" r="1.9"/><circle class="sp-dot" cx="58.8" cy="7" r="1.9"/><circle class="sp-dot" cx="59.1" cy="7" r="1.9"/><circle class="sp-dot" cx="60.8" cy="7" r="1.9"/><circle class="sp-dot" cx="63.7" cy="7" r="1.9"/><line class="sp-med" x1="54.3" x2="54.3" y1="1.5" y2="12.5"/></svg></td><td>34.4</td><td>4.5%</td></tr>
+<tr><td>prose</td><td>20</td><td>63.1</td><td>84.3<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>7.6</td><td>10.4</td><td>1.91</td><td>250.8</td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="20 passes: min 229.3, median 250.8, max 279.0 t/s"><title>20 passes: min 229.3, median 250.8, max 279.0 t/s</title><line class="sp-track" x1="6.3" x2="16.1" y1="7" y2="7"/><rect class="sp-iqr" x="8.8" y="4" width="3.4" height="6" rx="3"/><circle class="sp-dot" cx="6.3" cy="7" r="1.9"/><circle class="sp-dot" cx="6.9" cy="7" r="1.9"/><circle class="sp-dot" cx="8.0" cy="7" r="1.9"/><circle class="sp-dot" cx="8.6" cy="7" r="1.9"/><circle class="sp-dot" cx="8.7" cy="7" r="1.9"/><circle class="sp-dot" cx="8.9" cy="7" r="1.9"/><circle class="sp-dot" cx="9.4" cy="7" r="1.9"/><circle class="sp-dot" cx="9.5" cy="7" r="1.9"/><circle class="sp-dot" cx="9.9" cy="7" r="1.9"/><circle class="sp-dot" cx="10.5" cy="7" r="1.9"/><circle class="sp-dot" cx="10.6" cy="7" r="1.9"/><circle class="sp-dot" cx="11.2" cy="7" r="1.9"/><circle class="sp-dot" cx="11.4" cy="7" r="1.9"/><circle class="sp-dot" cx="11.6" cy="7" r="1.9"/><circle class="sp-dot" cx="12.1" cy="7" r="1.9"/><circle class="sp-dot" cx="12.8" cy="7" r="1.9"/><circle class="sp-dot" cx="12.8" cy="7" r="1.9"/><circle class="sp-dot" cx="13.1" cy="7" r="1.9"/><circle class="sp-dot" cx="14.3" cy="7" r="1.9"/><circle class="sp-dot" cx="16.1" cy="7" r="1.9"/><line class="sp-med" x1="10.6" x2="10.6" y1="1.5" y2="12.5"/></svg></td><td>17.3</td><td>5.0%</td></tr>
+<tr><td>reasoning</td><td>20</td><td>64.3</td><td>85.7<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>7.8</td><td>11.4</td><td>2.30</td><td>309.9</td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="20 passes: min 236.0, median 309.9, max 435.4 t/s"><title>20 passes: min 236.0, median 309.9, max 435.4 t/s</title><line class="sp-track" x1="7.7" x2="47.0" y1="7" y2="7"/><rect class="sp-iqr" x="11.3" y="4" width="20.7" height="6" rx="3"/><circle class="sp-dot" cx="7.7" cy="7" r="1.9"/><circle class="sp-dot" cx="7.8" cy="7" r="1.9"/><circle class="sp-dot" cx="8.2" cy="7" r="1.9"/><circle class="sp-dot" cx="8.8" cy="7" r="1.9"/><circle class="sp-dot" cx="9.6" cy="7" r="1.9"/><circle class="sp-dot" cx="11.9" cy="7" r="1.9"/><circle class="sp-dot" cx="12.1" cy="7" r="1.9"/><circle class="sp-dot" cx="14.7" cy="7" r="1.9"/><circle class="sp-dot" cx="18.3" cy="7" r="1.9"/><circle class="sp-dot" cx="18.5" cy="7" r="1.9"/><circle class="sp-dot" cx="25.9" cy="7" r="1.9"/><circle class="sp-dot" cx="26.5" cy="7" r="1.9"/><circle class="sp-dot" cx="29.2" cy="7" r="1.9"/><circle class="sp-dot" cx="30.7" cy="7" r="1.9"/><circle class="sp-dot" cx="31.2" cy="7" r="1.9"/><circle class="sp-dot" cx="34.7" cy="7" r="1.9"/><circle class="sp-dot" cx="37.3" cy="7" r="1.9"/><circle class="sp-dot" cx="38.9" cy="7" r="1.9"/><circle class="sp-dot" cx="44.7" cy="7" r="1.9"/><circle class="sp-dot" cx="47.0" cy="7" r="1.9"/><line class="sp-med" x1="22.2" x2="22.2" y1="1.5" y2="12.5"/></svg></td><td>105.0</td><td>21.0%</td></tr>
+<tr><td>summarization</td><td>20</td><td>66.1</td><td>99.2<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>8.3</td><td>14.9</td><td>2.92</td><td>355.4</td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="20 passes: min 294.7, median 355.4, max 391.5 t/s"><title>20 passes: min 294.7, median 355.4, max 391.5 t/s</title><line class="sp-track" x1="19.2" x2="38.4" y1="7" y2="7"/><rect class="sp-iqr" x="26.0" y="4" width="7.4" height="6" rx="3"/><circle class="sp-dot" cx="19.2" cy="7" r="1.9"/><circle class="sp-dot" cx="21.7" cy="7" r="1.9"/><circle class="sp-dot" cx="22.8" cy="7" r="1.9"/><circle class="sp-dot" cx="23.9" cy="7" r="1.9"/><circle class="sp-dot" cx="25.7" cy="7" r="1.9"/><circle class="sp-dot" cx="26.1" cy="7" r="1.9"/><circle class="sp-dot" cx="27.0" cy="7" r="1.9"/><circle class="sp-dot" cx="29.4" cy="7" r="1.9"/><circle class="sp-dot" cx="30.1" cy="7" r="1.9"/><circle class="sp-dot" cx="30.7" cy="7" r="1.9"/><circle class="sp-dot" cx="31.8" cy="7" r="1.9"/><circle class="sp-dot" cx="32.6" cy="7" r="1.9"/><circle class="sp-dot" cx="32.8" cy="7" r="1.9"/><circle class="sp-dot" cx="33.2" cy="7" r="1.9"/><circle class="sp-dot" cx="33.3" cy="7" r="1.9"/><circle class="sp-dot" cx="33.8" cy="7" r="1.9"/><circle class="sp-dot" cx="36.0" cy="7" r="1.9"/><circle class="sp-dot" cx="36.4" cy="7" r="1.9"/><circle class="sp-dot" cx="37.1" cy="7" r="1.9"/><circle class="sp-dot" cx="38.4" cy="7" r="1.9"/><line class="sp-med" x1="31.2" x2="31.2" y1="1.5" y2="12.5"/></svg></td><td>37.5</td><td>7.9%</td></tr>
+        </tbody>
+      </table>
+      <table>
+        <caption>Concurrency sweep</caption>
+        <thead><tr><th>level</th><th>ok/req</th><th>aggregate t/s</th><th>TTFT p50</th><th>TTFT p99</th><th>per-req decode med</th><th>per-req spread</th></tr></thead>
+        <tbody>
+<tr><td>1</td><td>48/48</td><td>327.6</td><td>79.3</td><td>203.1<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>381.2</td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="48 requests: min 233.9, median 381.2, max 667.6 t/s"><title>48 requests: min 233.9, median 381.2, max 667.6 t/s</title><line class="sp-track" x1="7.1" x2="89.7" y1="7" y2="7"/><rect class="sp-iqr" x="23.0" y="4" width="25.5" height="6" rx="3"/><circle class="sp-dot" cx="7.1" cy="7" r="1.9"/><circle class="sp-dot" cx="9.1" cy="7" r="1.9"/><circle class="sp-dot" cx="9.3" cy="7" r="1.9"/><circle class="sp-dot" cx="9.4" cy="7" r="1.9"/><circle class="sp-dot" cx="9.6" cy="7" r="1.9"/><circle class="sp-dot" cx="10.5" cy="7" r="1.9"/><circle class="sp-dot" cx="12.7" cy="7" r="1.9"/><circle class="sp-dot" cx="13.9" cy="7" r="1.9"/><circle class="sp-dot" cx="17.3" cy="7" r="1.9"/><circle class="sp-dot" cx="18.7" cy="7" r="1.9"/><circle class="sp-dot" cx="20.3" cy="7" r="1.9"/><circle class="sp-dot" cx="22.7" cy="7" r="1.9"/><circle class="sp-dot" cx="23.0" cy="7" r="1.9"/><circle class="sp-dot" cx="23.3" cy="7" r="1.9"/><circle class="sp-dot" cx="24.4" cy="7" r="1.9"/><circle class="sp-dot" cx="25.5" cy="7" r="1.9"/><circle class="sp-dot" cx="25.8" cy="7" r="1.9"/><circle class="sp-dot" cx="27.3" cy="7" r="1.9"/><circle class="sp-dot" cx="28.4" cy="7" r="1.9"/><circle class="sp-dot" cx="30.2" cy="7" r="1.9"/><circle class="sp-dot" cx="30.6" cy="7" r="1.9"/><circle class="sp-dot" cx="30.8" cy="7" r="1.9"/><circle class="sp-dot" cx="31.2" cy="7" r="1.9"/><circle class="sp-dot" cx="35.0" cy="7" r="1.9"/><circle class="sp-dot" cx="35.2" cy="7" r="1.9"/><circle class="sp-dot" cx="37.1" cy="7" r="1.9"/><circle class="sp-dot" cx="37.9" cy="7" r="1.9"/><circle class="sp-dot" cx="39.0" cy="7" r="1.9"/><circle class="sp-dot" cx="39.1" cy="7" r="1.9"/><circle class="sp-dot" cx="41.7" cy="7" r="1.9"/><circle class="sp-dot" cx="41.9" cy="7" r="1.9"/><circle class="sp-dot" cx="47.3" cy="7" r="1.9"/><circle class="sp-dot" cx="47.6" cy="7" r="1.9"/><circle class="sp-dot" cx="47.8" cy="7" r="1.9"/><circle class="sp-dot" cx="48.0" cy="7" r="1.9"/><circle class="sp-dot" cx="48.3" cy="7" r="1.9"/><circle class="sp-dot" cx="48.8" cy="7" r="1.9"/><circle class="sp-dot" cx="49.7" cy="7" r="1.9"/><circle class="sp-dot" cx="50.9" cy="7" r="1.9"/><circle class="sp-dot" cx="51.4" cy="7" r="1.9"/><circle class="sp-dot" cx="51.7" cy="7" r="1.9"/><circle class="sp-dot" cx="52.5" cy="7" r="1.9"/><circle class="sp-dot" cx="53.7" cy="7" r="1.9"/><circle class="sp-dot" cx="55.6" cy="7" r="1.9"/><circle class="sp-dot" cx="58.6" cy="7" r="1.9"/><circle class="sp-dot" cx="62.9" cy="7" r="1.9"/><circle class="sp-dot" cx="70.6" cy="7" r="1.9"/><circle class="sp-dot" cx="89.7" cy="7" r="1.9"/><line class="sp-med" x1="35.1" x2="35.1" y1="1.5" y2="12.5"/></svg></td></tr>
+<tr><td>2</td><td>48/48</td><td>328.0</td><td>1,162.7</td><td>3,902.5<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>374.1</td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="48 requests: min 230.6, median 374.1, max 652.9 t/s"><title>48 requests: min 230.6, median 374.1, max 652.9 t/s</title><line class="sp-track" x1="6.4" x2="86.9" y1="7" y2="7"/><rect class="sp-iqr" x="24.2" y="4" width="21.8" height="6" rx="3"/><circle class="sp-dot" cx="6.4" cy="7" r="1.9"/><circle class="sp-dot" cx="7.0" cy="7" r="1.9"/><circle class="sp-dot" cx="9.3" cy="7" r="1.9"/><circle class="sp-dot" cx="9.5" cy="7" r="1.9"/><circle class="sp-dot" cx="10.5" cy="7" r="1.9"/><circle class="sp-dot" cx="12.8" cy="7" r="1.9"/><circle class="sp-dot" cx="13.3" cy="7" r="1.9"/><circle class="sp-dot" cx="13.4" cy="7" r="1.9"/><circle class="sp-dot" cx="14.4" cy="7" r="1.9"/><circle class="sp-dot" cx="18.2" cy="7" r="1.9"/><circle class="sp-dot" cx="22.8" cy="7" r="1.9"/><circle class="sp-dot" cx="23.0" cy="7" r="1.9"/><circle class="sp-dot" cx="24.5" cy="7" r="1.9"/><circle class="sp-dot" cx="25.0" cy="7" r="1.9"/><circle class="sp-dot" cx="25.2" cy="7" r="1.9"/><circle class="sp-dot" cx="26.3" cy="7" r="1.9"/><circle class="sp-dot" cx="27.5" cy="7" r="1.9"/><circle class="sp-dot" cx="29.8" cy="7" r="1.9"/><circle class="sp-dot" cx="30.8" cy="7" r="1.9"/><circle class="sp-dot" cx="30.8" cy="7" r="1.9"/><circle class="sp-dot" cx="32.4" cy="7" r="1.9"/><circle class="sp-dot" cx="32.5" cy="7" r="1.9"/><circle class="sp-dot" cx="33.0" cy="7" r="1.9"/><circle class="sp-dot" cx="33.5" cy="7" r="1.9"/><circle class="sp-dot" cx="34.1" cy="7" r="1.9"/><circle class="sp-dot" cx="34.1" cy="7" r="1.9"/><circle class="sp-dot" cx="36.3" cy="7" r="1.9"/><circle class="sp-dot" cx="36.7" cy="7" r="1.9"/><circle class="sp-dot" cx="36.9" cy="7" r="1.9"/><circle class="sp-dot" cx="41.0" cy="7" r="1.9"/><circle class="sp-dot" cx="41.8" cy="7" r="1.9"/><circle class="sp-dot" cx="41.9" cy="7" r="1.9"/><circle class="sp-dot" cx="43.5" cy="7" r="1.9"/><circle class="sp-dot" cx="43.5" cy="7" r="1.9"/><circle class="sp-dot" cx="45.2" cy="7" r="1.9"/><circle class="sp-dot" cx="45.4" cy="7" r="1.9"/><circle class="sp-dot" cx="47.4" cy="7" r="1.9"/><circle class="sp-dot" cx="47.5" cy="7" r="1.9"/><circle class="sp-dot" cx="48.4" cy="7" r="1.9"/><circle class="sp-dot" cx="48.4" cy="7" r="1.9"/><circle class="sp-dot" cx="48.6" cy="7" r="1.9"/><circle class="sp-dot" cx="50.5" cy="7" r="1.9"/><circle class="sp-dot" cx="52.4" cy="7" r="1.9"/><circle class="sp-dot" cx="54.1" cy="7" r="1.9"/><circle class="sp-dot" cx="55.9" cy="7" r="1.9"/><circle class="sp-dot" cx="60.9" cy="7" r="1.9"/><circle class="sp-dot" cx="67.1" cy="7" r="1.9"/><circle class="sp-dot" cx="86.9" cy="7" r="1.9"/><line class="sp-med" x1="33.8" x2="33.8" y1="1.5" y2="12.5"/></svg></td></tr>
+<tr><td>4</td><td>48/48</td><td>329.2</td><td>3,091.0</td><td>7,689.4<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>385.6</td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="48 requests: min 232.1, median 385.6, max 599.4 t/s"><title>48 requests: min 232.1, median 385.6, max 599.4 t/s</title><line class="sp-track" x1="6.7" x2="76.7" y1="7" y2="7"/><rect class="sp-iqr" x="18.2" y="4" width="32.5" height="6" rx="3"/><circle class="sp-dot" cx="6.7" cy="7" r="1.9"/><circle class="sp-dot" cx="9.0" cy="7" r="1.9"/><circle class="sp-dot" cx="9.3" cy="7" r="1.9"/><circle class="sp-dot" cx="10.0" cy="7" r="1.9"/><circle class="sp-dot" cx="10.4" cy="7" r="1.9"/><circle class="sp-dot" cx="10.8" cy="7" r="1.9"/><circle class="sp-dot" cx="10.8" cy="7" r="1.9"/><circle class="sp-dot" cx="11.9" cy="7" r="1.9"/><circle class="sp-dot" cx="12.8" cy="7" r="1.9"/><circle class="sp-dot" cx="12.8" cy="7" r="1.9"/><circle class="sp-dot" cx="15.5" cy="7" r="1.9"/><circle class="sp-dot" cx="16.7" cy="7" r="1.9"/><circle class="sp-dot" cx="18.7" cy="7" r="1.9"/><circle class="sp-dot" cx="21.2" cy="7" r="1.9"/><circle class="sp-dot" cx="26.1" cy="7" r="1.9"/><circle class="sp-dot" cx="27.4" cy="7" r="1.9"/><circle class="sp-dot" cx="27.7" cy="7" r="1.9"/><circle class="sp-dot" cx="30.1" cy="7" r="1.9"/><circle class="sp-dot" cx="31.6" cy="7" r="1.9"/><circle class="sp-dot" cx="32.6" cy="7" r="1.9"/><circle class="sp-dot" cx="33.2" cy="7" r="1.9"/><circle class="sp-dot" cx="33.4" cy="7" r="1.9"/><circle class="sp-dot" cx="35.2" cy="7" r="1.9"/><circle class="sp-dot" cx="35.8" cy="7" r="1.9"/><circle class="sp-dot" cx="36.1" cy="7" r="1.9"/><circle class="sp-dot" cx="39.9" cy="7" r="1.9"/><circle class="sp-dot" cx="40.3" cy="7" r="1.9"/><circle class="sp-dot" cx="40.5" cy="7" r="1.9"/><circle class="sp-dot" cx="43.3" cy="7" r="1.9"/><circle class="sp-dot" cx="43.8" cy="7" r="1.9"/><circle class="sp-dot" cx="44.2" cy="7" r="1.9"/><circle class="sp-dot" cx="45.1" cy="7" r="1.9"/><circle class="sp-dot" cx="47.1" cy="7" r="1.9"/><circle class="sp-dot" cx="47.8" cy="7" r="1.9"/><circle class="sp-dot" cx="50.1" cy="7" r="1.9"/><circle class="sp-dot" cx="50.5" cy="7" r="1.9"/><circle class="sp-dot" cx="51.1" cy="7" r="1.9"/><circle class="sp-dot" cx="52.0" cy="7" r="1.9"/><circle class="sp-dot" cx="52.3" cy="7" r="1.9"/><circle class="sp-dot" cx="52.9" cy="7" r="1.9"/><circle class="sp-dot" cx="53.8" cy="7" r="1.9"/><circle class="sp-dot" cx="54.1" cy="7" r="1.9"/><circle class="sp-dot" cx="55.2" cy="7" r="1.9"/><circle class="sp-dot" cx="56.2" cy="7" r="1.9"/><circle class="sp-dot" cx="56.7" cy="7" r="1.9"/><circle class="sp-dot" cx="56.8" cy="7" r="1.9"/><circle class="sp-dot" cx="71.9" cy="7" r="1.9"/><circle class="sp-dot" cx="76.7" cy="7" r="1.9"/><line class="sp-med" x1="36.0" x2="36.0" y1="1.5" y2="12.5"/></svg></td></tr>
+<tr><td>8</td><td>48/48</td><td>328.2</td><td>7,737.0</td><td>14,481.7<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>388.3</td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="48 requests: min 230.1, median 388.3, max 629.6 t/s"><title>48 requests: min 230.1, median 388.3, max 629.6 t/s</title><line class="sp-track" x1="6.3" x2="82.4" y1="7" y2="7"/><rect class="sp-iqr" x="24.2" y="4" width="22.5" height="6" rx="3"/><circle class="sp-dot" cx="6.3" cy="7" r="1.9"/><circle class="sp-dot" cx="6.8" cy="7" r="1.9"/><circle class="sp-dot" cx="7.0" cy="7" r="1.9"/><circle class="sp-dot" cx="7.7" cy="7" r="1.9"/><circle class="sp-dot" cx="9.6" cy="7" r="1.9"/><circle class="sp-dot" cx="11.2" cy="7" r="1.9"/><circle class="sp-dot" cx="13.5" cy="7" r="1.9"/><circle class="sp-dot" cx="14.3" cy="7" r="1.9"/><circle class="sp-dot" cx="18.7" cy="7" r="1.9"/><circle class="sp-dot" cx="19.2" cy="7" r="1.9"/><circle class="sp-dot" cx="21.9" cy="7" r="1.9"/><circle class="sp-dot" cx="22.8" cy="7" r="1.9"/><circle class="sp-dot" cx="24.7" cy="7" r="1.9"/><circle class="sp-dot" cx="25.5" cy="7" r="1.9"/><circle class="sp-dot" cx="26.0" cy="7" r="1.9"/><circle class="sp-dot" cx="26.6" cy="7" r="1.9"/><circle class="sp-dot" cx="26.7" cy="7" r="1.9"/><circle class="sp-dot" cx="28.5" cy="7" r="1.9"/><circle class="sp-dot" cx="28.7" cy="7" r="1.9"/><circle class="sp-dot" cx="28.8" cy="7" r="1.9"/><circle class="sp-dot" cx="32.3" cy="7" r="1.9"/><circle class="sp-dot" cx="32.5" cy="7" r="1.9"/><circle class="sp-dot" cx="32.8" cy="7" r="1.9"/><circle class="sp-dot" cx="34.7" cy="7" r="1.9"/><circle class="sp-dot" cx="38.2" cy="7" r="1.9"/><circle class="sp-dot" cx="38.4" cy="7" r="1.9"/><circle class="sp-dot" cx="38.5" cy="7" r="1.9"/><circle class="sp-dot" cx="38.5" cy="7" r="1.9"/><circle class="sp-dot" cx="41.1" cy="7" r="1.9"/><circle class="sp-dot" cx="42.4" cy="7" r="1.9"/><circle class="sp-dot" cx="42.7" cy="7" r="1.9"/><circle class="sp-dot" cx="43.9" cy="7" r="1.9"/><circle class="sp-dot" cx="44.3" cy="7" r="1.9"/><circle class="sp-dot" cx="44.8" cy="7" r="1.9"/><circle class="sp-dot" cx="45.6" cy="7" r="1.9"/><circle class="sp-dot" cx="46.5" cy="7" r="1.9"/><circle class="sp-dot" cx="47.3" cy="7" r="1.9"/><circle class="sp-dot" cx="48.3" cy="7" r="1.9"/><circle class="sp-dot" cx="49.9" cy="7" r="1.9"/><circle class="sp-dot" cx="51.4" cy="7" r="1.9"/><circle class="sp-dot" cx="55.2" cy="7" r="1.9"/><circle class="sp-dot" cx="59.2" cy="7" r="1.9"/><circle class="sp-dot" cx="62.3" cy="7" r="1.9"/><circle class="sp-dot" cx="63.0" cy="7" r="1.9"/><circle class="sp-dot" cx="64.5" cy="7" r="1.9"/><circle class="sp-dot" cx="64.9" cy="7" r="1.9"/><circle class="sp-dot" cx="77.0" cy="7" r="1.9"/><circle class="sp-dot" cx="82.4" cy="7" r="1.9"/><line class="sp-med" x1="36.5" x2="36.5" y1="1.5" y2="12.5"/></svg></td></tr>
+        </tbody>
+      </table>
+      <table>
+        <caption>Reasoning / answer split · TTFA is time to the first answer token</caption>
+        <thead><tr><th>category</th><th>runs w/ split</th><th>reasoning share (est)</th><th>TTFA p50 (ms)</th><th>never reached answer</th></tr></thead>
+        <tbody>
+<tr><td>chat</td><td>20/20</td><td>55%</td><td>434.1</td><td>0/20</td></tr>
+<tr><td>code</td><td>20/20</td><td>47%</td><td>801.9</td><td>0/20</td></tr>
+<tr><td>file edit</td><td>20/20</td><td>58%</td><td>614.9</td><td>0/20</td></tr>
+<tr><td>json</td><td>20/20</td><td>41%</td><td>292.1</td><td>0/20</td></tr>
+<tr><td>math</td><td>20/20</td><td>48%</td><td>588.7</td><td>0/20</td></tr>
+<tr><td>prose</td><td>20/20</td><td>50%</td><td>798.7</td><td>0/20</td></tr>
+<tr><td>reasoning</td><td>20/20</td><td>49%</td><td>901.9</td><td>0/20</td></tr>
+<tr><td>summarization</td><td>20/20</td><td>32%</td><td>233.0</td><td>0/20</td></tr>
+        </tbody>
+      </table>
+      <table>
+        <caption>Prefill sweep · cold prefix cache</caption>
+        <thead><tr><th>target depth</th><th>prompt tok med</th><th>TTFT p50</th><th>PP 1% low</th><th>PP median</th><th>PP 99% high</th><th>spread</th></tr></thead>
+        <tbody>
+<tr><td>2,000</td><td>1,519</td><td>280.2</td><td>5,288.3<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>5,445.6</td><td>5,729.9<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="8 samples: min 5,288, median 5,446, max 5,733 t/s"><title>8 samples: min 5,288, median 5,446, max 5,733 t/s</title><line class="sp-track" x1="6.3" x2="27.3" y1="7" y2="7"/><rect class="sp-iqr" x="8.5" y="4" width="14.7" height="6" rx="3"/><circle class="sp-dot" cx="6.3" cy="7" r="1.9"/><circle class="sp-dot" cx="7.3" cy="7" r="1.9"/><circle class="sp-dot" cx="8.9" cy="7" r="1.9"/><circle class="sp-dot" cx="12.8" cy="7" r="1.9"/><circle class="sp-dot" cx="14.7" cy="7" r="1.9"/><circle class="sp-dot" cx="22.6" cy="7" r="1.9"/><circle class="sp-dot" cx="25.0" cy="7" r="1.9"/><circle class="sp-dot" cx="27.3" cy="7" r="1.9"/><line class="sp-med" x1="13.7" x2="13.7" y1="1.5" y2="12.5"/></svg></td></tr>
+<tr><td>8,000</td><td>5,920</td><td>849.5</td><td>6,851.8<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>6,988.5</td><td>7,044.2<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="8 samples: min 6,852, median 6,988, max 7,047 t/s"><title>8 samples: min 6,852, median 6,988, max 7,047 t/s</title><line class="sp-track" x1="79.9" x2="89.0" y1="7" y2="7"/><rect class="sp-iqr" x="83.9" y="4" width="3.2" height="6" rx="3"/><circle class="sp-dot" cx="79.9" cy="7" r="1.9"/><circle class="sp-dot" cx="81.8" cy="7" r="1.9"/><circle class="sp-dot" cx="84.6" cy="7" r="1.9"/><circle class="sp-dot" cx="86.1" cy="7" r="1.9"/><circle class="sp-dot" cx="86.5" cy="7" r="1.9"/><circle class="sp-dot" cx="87.1" cy="7" r="1.9"/><circle class="sp-dot" cx="87.4" cy="7" r="1.9"/><circle class="sp-dot" cx="89.0" cy="7" r="1.9"/><line class="sp-med" x1="86.3" x2="86.3" y1="1.5" y2="12.5"/></svg></td></tr>
+<tr><td>16,000</td><td>11,834</td><td>1,693.2</td><td>6,878.3<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>6,974.1</td><td>7,060.2<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="8 samples: min 6,878, median 6,974, max 7,060 t/s"><title>8 samples: min 6,878, median 6,974, max 7,060 t/s</title><line class="sp-track" x1="81.1" x2="89.7" y1="7" y2="7"/><rect class="sp-iqr" x="83.2" y="4" width="6.1" height="6" rx="3"/><circle class="sp-dot" cx="81.1" cy="7" r="1.9"/><circle class="sp-dot" cx="82.1" cy="7" r="1.9"/><circle class="sp-dot" cx="83.6" cy="7" r="1.9"/><circle class="sp-dot" cx="84.6" cy="7" r="1.9"/><circle class="sp-dot" cx="86.6" cy="7" r="1.9"/><circle class="sp-dot" cx="89.2" cy="7" r="1.9"/><circle class="sp-dot" cx="89.6" cy="7" r="1.9"/><circle class="sp-dot" cx="89.7" cy="7" r="1.9"/><line class="sp-med" x1="85.6" x2="85.6" y1="1.5" y2="12.5"/></svg></td></tr>
+<tr><td>32,000</td><td>23,526</td><td>3,435.3</td><td>6,754.4<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>6,866.7</td><td>6,934.7<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="8 samples: min 6,754, median 6,867, max 6,937 t/s"><title>8 samples: min 6,754, median 6,867, max 6,937 t/s</title><line class="sp-track" x1="75.3" x2="83.9" y1="7" y2="7"/><rect class="sp-iqr" x="78.6" y="4" width="3.6" height="6" rx="3"/><circle class="sp-dot" cx="75.3" cy="7" r="1.9"/><circle class="sp-dot" cx="75.4" cy="7" r="1.9"/><circle class="sp-dot" cx="79.7" cy="7" r="1.9"/><circle class="sp-dot" cx="80.5" cy="7" r="1.9"/><circle class="sp-dot" cx="80.7" cy="7" r="1.9"/><circle class="sp-dot" cx="82.1" cy="7" r="1.9"/><circle class="sp-dot" cx="82.5" cy="7" r="1.9"/><circle class="sp-dot" cx="83.9" cy="7" r="1.9"/><line class="sp-med" x1="80.6" x2="80.6" y1="1.5" y2="12.5"/></svg></td></tr>
+<tr><td>64,000</td><td>47,116</td><td>6,953.1</td><td>6,745.5<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>6,774.7</td><td>6,832.2<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td><svg class="spark" viewBox="0 0 96 14" width="96" height="14" role="img" aria-label="8 samples: min 6,746, median 6,775, max 6,834 t/s"><title>8 samples: min 6,746, median 6,775, max 6,834 t/s</title><line class="sp-track" x1="74.9" x2="79.0" y1="7" y2="7"/><rect class="sp-iqr" x="75.1" y="4" width="2.4" height="6" rx="3"/><circle class="sp-dot" cx="74.9" cy="7" r="1.9"/><circle class="sp-dot" cx="74.9" cy="7" r="1.9"/><circle class="sp-dot" cx="75.2" cy="7" r="1.9"/><circle class="sp-dot" cx="75.9" cy="7" r="1.9"/><circle class="sp-dot" cx="76.6" cy="7" r="1.9"/><circle class="sp-dot" cx="77.4" cy="7" r="1.9"/><circle class="sp-dot" cx="77.7" cy="7" r="1.9"/><circle class="sp-dot" cx="79.0" cy="7" r="1.9"/><line class="sp-med" x1="76.2" x2="76.2" y1="1.5" y2="12.5"/></svg></td></tr>
+        </tbody>
+      </table>
+      <table>
+        <caption>Multi-turn prefix cache · history replayed every turn</caption>
+        <thead><tr><th>turn</th><th>sessions</th><th>prompt tok med</th><th>cached tok med</th><th>hit</th><th>TTFT p50</th><th>noncached PP t/s</th></tr></thead>
+        <tbody>
+<tr><td>1</td><td>4</td><td>3,068</td><td>0</td><td>0%</td><td>462.9</td><td>6,654.4</td></tr>
+<tr><td>2</td><td>4</td><td>3,159</td><td>3,068</td><td>97%</td><td>81.6</td><td>1,111.6</td></tr>
+<tr><td>3</td><td>4</td><td>3,250</td><td>3,159</td><td>97%</td><td>77.4</td><td>1,171.0</td></tr>
+<tr><td>4</td><td>4</td><td>3,326</td><td>3,250</td><td>98%</td><td>87.4</td><td>833.0</td></tr>
+<tr><td>5</td><td>4</td><td>3,414</td><td>3,326</td><td>98%</td><td>92.5</td><td>844.9</td></tr>
+<tr><td>6</td><td>4</td><td>3,501</td><td>3,414</td><td>98%</td><td>84.6</td><td>970.0</td></tr>
+<tr><td>7</td><td>4</td><td>3,566</td><td>3,501</td><td>98%</td><td>79.0</td><td>919.9</td></tr>
+<tr><td>8</td><td>4</td><td>3,653</td><td>3,566</td><td>98%</td><td>76.6</td><td>941.5</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </details>
+  <footer>Generated by BetterBench 26.12.2.2 from a corpus v1.0 run. Corpus hash <code>e332dceff176d033</code>. Combined-score weights — code 0.3, reasoning 0.2, prose 0.15, json 0.15, file_edit 0.1, summarization 0.1. Results are only comparable within a corpus version. Stopped at <code>max_tokens</code>: 103/160 runs (64%) — on a thinking model a truncated run measures the thinking phase, not a complete answer. 17 percentiles are marked † — they rest on fewer samples than <code>n · tail ≥ 5</code> requires (a p99 needs 500 observations), so read them as roughly the worst observed rather than as percentiles. The full list is under <code>sample_gate</code> in the results JSON. See METHODOLOGY.md §sample-size.</footer>
+</div>
+<script>
+"use strict";
+const D = {"cats": ["chat", "code", "file edit", "json", "math", "prose", "reasoning", "summarization"], "runs": [20, 20, 20, 20, 20, 20, 20, 20], "decode": [326.11794518220586, 392.53363007259594, 394.4007949872572, 459.3137892171954, 472.3506458158788, 250.75796280138994, 309.88220335503354, 355.39221560164594], "decodeIqr": [58.064784992609816, 121.3888472204535, 58.446578169095744, 115.99093438054564, 34.35415155256817, 17.309790081948194, 105.00712601833771, 37.490102112393515], "decodePasses": [[258.7927435235694, 259.9853989679185, 262.8903806212111, 266.41579849682114, 266.9956123924759, 285.07357615026615, 289.2694130899499, 305.4093974475274, 322.41861828588605, 323.1153687045404, 329.12052165987126, 331.84476271797746, 334.22312361008574, 336.782640331671, 337.84939473843866, 340.92729659839773, 347.6952683153554, 347.9430461731829, 354.4839093228254, 355.2678854543689], [259.22806488970434, 299.40429412578743, 302.9597422561304, 311.1082989754324, 320.22172970874885, 351.42975588733583, 368.0112573226461, 372.9886710241512, 375.9473653813741, 390.96082901547055, 394.10643112972133, 403.88462842169474, 427.76358480655966, 437.4701430276112, 461.2769902538705, 476.23541549095864, 502.0626546061213, 519.4376523525971, 529.3555069152073, 537.157752892659], [334.4419962585721, 335.0678923688383, 352.71247456987913, 355.1188440437087, 360.8660379574902, 373.46469587403817, 375.31554095448615, 383.736060909975, 387.0377856732992, 392.9288774901982, 395.8727124843162, 412.9019974693781, 415.400142902606, 419.3188015927721, 421.1151739900973, 451.70091628569605, 453.0603393846789, 493.8999621176514, 514.0653017999985, 524.2570807004286], [343.5712514485141, 365.40938707589453, 367.36502029911236, 371.0365098828868, 385.2753096507896, 387.5007750976735, 389.7847572645696, 406.5518083310762, 421.58563524944503, 456.3881861989051, 462.2393922354857, 482.97339367363503, 484.35022886959035, 486.0383404641324, 493.1511171642276, 532.2880209733098, 586.3366715921544, 604.8906011280619, 643.8356204310008, 651.3753714136689], [441.9845270705279, 443.9255329287732, 447.93118622396094, 456.2270683984892, 456.97675388124225, 460.0021238817177, 467.51663008113803, 468.58678227261083, 469.1023198300319, 471.8938767317204, 472.8074149000372, 476.6717877395474, 477.9931109838056, 492.1700575806896, 493.27251410013247, 494.5821894362704, 495.13404292359974, 496.66664572192997, 505.23433913374106, 520.0252447054532], [229.2856392241345, 232.15070924871998, 237.52919542308032, 240.5142992932477, 241.05494144548447, 242.18497244788935, 244.9067614373383, 245.2848355859612, 247.36842235308177, 250.62730334208916, 250.8886222606907, 253.75017588489393, 255.03825917835954, 256.2065029821011, 258.34049053096487, 261.82754752405066, 261.9581326830224, 263.79173953366853, 269.8143677064294, 278.9908193667904], [236.01372554550986, 236.76873620880158, 238.9280438850468, 241.73293527356148, 245.7214873366081, 257.66569648090586, 258.2755711289124, 271.6296396000162, 290.0149424322475, 291.15923853162883, 328.60516817843825, 331.5925537403792, 345.2390605681855, 352.58321960954663, 355.2465707763056, 373.00736852375985, 386.3015035926601, 394.42991212118415, 423.7313014477314, 435.39937383526427], [294.6721161522032, 306.9444295525422, 312.67427235770054, 318.5077007304528, 327.56910282156343, 329.39565583890635, 334.087448527931, 345.87807387909425, 349.58050365475117, 352.6279600551171, 358.1564711481748, 362.2654331172251, 363.33435220681866, 365.6081596055558, 365.74374616164584, 368.4852403029188, 379.67222195155074, 381.5926526131304, 385.0279919624035, 391.49927163406323]], "cv": [11.145788237454553, 20.599570580489896, 13.662696553937852, 20.524047968332322, 4.4938972852487264, 5.022298005918914, 21.049306196125652, 7.916352815091391], "itlLow": [null, null, null, null, null, null, null, null], "itlMed": [null, null, null, null, null, null, null, null], "itlHigh": [null, null, null, null, null, null, null, null], "batched": true, "updP50": [7.742099929600954, 7.977900095283985, 8.353999932296574, 9.032399859279394, 9.314600145444274, 7.623150013387203, 7.789400173351169, 8.314399980008602], "updP99": [13.939739968627693, 20.318618020974103, 21.174405994825065, 19.728240072727218, 18.252599821425992, 10.375593958888205, 11.430979962460695, 14.941334875766183], "tokPerUpd": [2.5192012288786483, 3.160208848584776, 3.7101522842639594, 4.020743301642178, 4.492726419521351, 1.9107363225010283, 2.302742388253077, 2.9171732522796354], "ttft50": [75.97520004492253, 64.28840011358261, 75.8120499085635, 64.3147500231862, 62.310999957844615, 63.07414988987148, 64.29949996527284, 66.11920008435845], "combined": 361.2265935544636, "conc": {"levels": [1, 2, 4, 8], "agg": [327.60634147557386, 328.01980874278036, 329.2268706649431, 328.2329289102676], "t50": [79.2741000186652, 1162.702750065364, 3091.018100036308, 7737.044800072908], "t99": [203.06414498249086, 3902.5285758916293, 7689.429167013151, 14481.734736987857], "per": [381.175916576178, 374.11196543136987, 385.603447794845, 388.2592031194783], "ok": [48, 48, 48, 48], "req": [48, 48, 48, 48], "perPasses": [[233.91898077783745, 244.84883920814153, 245.47756061730936, 246.03763101102606, 247.21780581859147, 251.74921422671, 263.6159066322384, 269.78719516273884, 287.808307421823, 294.89792872142175, 303.4382247322705, 315.93812767314466, 317.7768000956417, 319.0587041410097, 325.0143781739688, 330.67593269485076, 332.49761709516883, 339.93476997897693, 345.70012105992504, 355.3145923264172, 357.49550978934303, 358.3109874143292, 360.73673883522633, 380.6831578346303, 381.6686753177257, 391.54680085330756, 395.9011606118934, 401.74623913589636, 402.2288145037687, 415.8478166559273, 416.7939429968994, 445.24686021845565, 446.76975614794145, 447.92324016506467, 448.90092488245534, 450.2702943317148, 453.07891175548923, 457.64784780867615, 464.0535899552406, 466.9195354239079, 468.2829161609497, 472.29708630905156, 478.96888672801884, 488.9502149274705, 504.68146937612596, 526.9084991057763, 567.2522437682151, 667.6128764803542], [230.58275212400775, 233.75836132006788, 245.6012112772594, 246.6026013708135, 251.8809398241802, 264.02357073775875, 266.5041934731552, 267.0355962773995, 272.34360286726996, 292.13544067537794, 316.52722962994096, 317.67495502575633, 325.6088936914596, 328.28160864794114, 329.03067725320216, 335.08353876913213, 341.33929124949714, 353.42848496433606, 358.4579496263752, 358.5859860444004, 366.75918983548144, 367.4264729906189, 369.83830904965185, 372.48169881199254, 375.7422320507472, 376.0050524000789, 387.332782495829, 389.63109014786426, 390.4822113076536, 412.03820614094025, 416.5220924527283, 416.71082217459616, 425.03527780083607, 425.2378416426932, 434.1642229694399, 435.25301721820153, 445.79839199827376, 446.4660896475496, 450.9895462246156, 451.110537786721, 452.17467760704545, 461.77439338227174, 471.90619563243547, 481.0139565346304, 490.36448516422456, 516.5309573834609, 549.2621059810668, 652.8953914137066], [232.0973371260651, 244.23946019363396, 245.62876457359746, 249.46991393162662, 251.51301524459487, 253.3365537195959, 253.59604129993141, 259.19786806522836, 263.85553124311355, 264.0405130369943, 278.0220474584655, 284.5715526083766, 294.77798024763786, 308.280745327539, 333.61520625587366, 340.90916406369246, 341.99356602579365, 354.9343029237648, 362.68254542927457, 368.0726413039273, 371.1938225499569, 372.25461188278575, 381.7425921854852, 384.6832611661977, 386.52363442349224, 406.35870754552826, 408.58709556122136, 409.5810781850212, 424.2523508567797, 426.5532387733473, 428.646188650631, 433.8499151960295, 444.2185036121124, 447.8768970517721, 459.67845099967604, 461.8135760404338, 465.13991334936355, 470.06882366008637, 471.57521156374725, 474.396696158055, 479.0946369578302, 480.65427151799236, 486.73092491691926, 492.0227241794326, 494.5303874265995, 495.03373969855124, 574.293288059332, 599.441262309956], [230.0604155484425, 232.39677776381376, 233.77520439609535, 237.266593429083, 247.03072640393398, 255.58620049235358, 267.7744725437306, 271.8510199651656, 295.24075803566825, 297.7337963283422, 311.81071507688955, 316.37141179136705, 326.3517014838161, 330.81423193757064, 333.4501662505462, 336.3717936585924, 336.91442916123225, 346.4715792398027, 347.74348765114723, 348.10813109125445, 366.2512746084113, 367.25248575584476, 368.77219787954357, 378.89710231340587, 397.6213039255507, 398.33878760561083, 398.7683582921992, 398.992832168756, 412.68280960176867, 419.6094291170582, 421.25821873164443, 427.3490553882096, 429.628314523493, 432.18376542194784, 436.4759600562552, 441.1291696847282, 445.19096949685695, 450.5910787658954, 458.82720632706247, 466.85011119498796, 486.73231071424766, 507.3942802990157, 523.8341568402259, 527.4712582727117, 535.6735278159528, 537.4219042111666, 600.8801059867442, 629.6306137732823]], "multiturn": false, "seed50": [null, null, null, null], "hit": [null, null, null, null]}, "pre": {"depths": [2000, 8000, 16000, 32000, 64000], "tok": [1519.0, 5920.0, 11833.5, 23526.5, 47115.5], "low": [5288.334753710282, 6851.754751348341, 6878.271167319164, 6754.4164534801785, 6745.521738510056], "med": [5445.608780458928, 6988.470569281477, 6974.135273793257, 6866.721307239166, 6774.701651856914], "high": [5729.862718897978, 7044.157153681548, 7060.245510023247, 6934.742959938223, 6832.196899873704], "t50": [280.2255500573665, 849.4548499584198, 1693.174249958247, 3435.318149975501, 6953.078549937345], "passes": [[5288.334753710282, 5308.26159370418, 5342.037723273842, 5425.434360790836, 5465.783200127019, 5633.654369158877, 5685.5573552727, 5733.197531213859], [6851.754751348341, 6892.284331650659, 6953.28473748625, 6983.876249100216, 6993.064889462738, 7005.405558854024, 7011.308772364209, 7046.62961249038], [6878.271167319164, 6898.6315544803, 6931.286368430537, 6953.418031166294, 6994.852516420219, 7050.639257966699, 7058.27588648038, 7060.3937612576565], [6754.4164534801785, 6757.614302132296, 6848.279998833937, 6864.480884809942, 6868.961729668389, 6899.323174885328, 6908.542325375317, 6936.715050711775], [6745.521738510056, 6746.3679686019705, 6753.292389718455, 6767.264095299169, 6782.139208414659, 6800.496843933509, 6806.59377762897, 6834.124016601802]]}, "mt": {"turns": [1, 2, 3, 4, 5, 6, 7, 8], "n": [4, 4, 4, 4, 4, 4, 4, 4], "prompt": [3068.0, 3159.0, 3250.0, 3326.0, 3414.5, 3501.0, 3566.0, 3653.0], "cached": [0.0, 3068.0, 3159.0, 3250.0, 3326.0, 3414.5, 3501.0, 3566.0], "hit": [0.0, 0.9713743628623994, 0.9722348718740352, 0.9772994671745787, 0.9767589757078174, 0.9783004757936089, 0.9797223351756323, 0.9782454890048705], "ttft50": [462.8746999660507, 81.64870005566627, 77.40059995558113, 87.4140999512747, 92.50949998386204, 84.62664997205138, 78.97585001774132, 76.60579995717853], "ttftLo": [446.8926000408828, 73.98939994163811, 70.19470003433526, 76.02089992724359, 72.51599989831448, 70.76920010149479, 72.05970003269613, 66.85770000331104], "ttftHi": [466.1966001149267, 91.40380006283522, 87.91600004769862, 93.40230002999306, 94.41199991852045, 88.11599994078279, 89.53869994729757, 93.2487000245601], "noncached": [6654.350416740234, 1111.6227063187378, 1171.0279598921616, 833.0316854415624, 844.8853068836464, 969.9707444138585, 919.9348381983914, 941.5430760138573], "reported": true}};
+const NS = "http://www.w3.org/2000/svg";
+const theme = document.getElementById("theme");
+if (theme) {
+  theme.hidden = false;
+  theme.onclick = () => {
+    const root = document.documentElement;
+    const light = root.dataset.theme !== "light";
+    root.dataset.theme = light ? "light" : "dark";
+    theme.setAttribute("aria-label", light ? "Switch to dark mode" : "Switch to light mode");
+  };
+}
+const el = (n, a, txt) => { const e = document.createElementNS(NS, n);
+  for (const k in a) e.setAttribute(k, a[k]);
+  if (txt !== undefined) e.textContent = txt; return e; };
+const fmt = (v, d) => (v === null || v === undefined) ? "—"
+  : v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const has = v => v !== null && v !== undefined;
+const esc = s => String(s).replace(/[&<>"]/g,
+  c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const box = id => document.getElementById(id);
+const maxOf = arrs => Math.max(0, ...arrs.flat().filter(has));
+
+/* Text is measured, not guessed, so label columns fit their longest label. */
+const CSSV = getComputedStyle(document.documentElement);
+const SANS = CSSV.getPropertyValue("--sans") || "system-ui, sans-serif";
+const MONO = CSSV.getPropertyValue("--mono") || "monospace";
+const FONT = { lab: "13px " + SANS, val: "12px " + MONO, tick: "10.5px " + MONO,
+               end: "600 11.5px " + MONO };
+const _cx = document.createElement("canvas").getContext("2d");
+const textW = (s, f) => { _cx.font = f; return _cx.measureText(String(s)).width; };
+
+/* Clean axis steps: 1 / 2 / 2.5 / 5 × 10^k, compact (10K) once an axis reaches it. */
+function scaleN(lo, hi, n) {
+  const raw = (hi - lo) / n, p = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / p;
+  const step = (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * p;
+  const a = Math.floor(lo / step + 1e-9) * step, b = Math.ceil(hi / step - 1e-9) * step;
+  const ticks = [];
+  for (let v = a; v <= b + step * 1e-6; v += step) ticks.push(+v.toFixed(10));
+  return { min: a, max: b, ticks, step };
+}
+/* Try a few tick counts around `n` and keep the one whose top sits closest
+   above the data, so a 249 max gets a 250 axis rather than 300. */
+function scale(lo, hi, n) {
+  if (!(hi > lo)) hi = lo + 1;
+  let best = null;
+  for (let k = Math.max(2, n - 1); k <= n + 1; k++) {
+    const s = scaleN(lo, hi, k);
+    if (s.ticks.length > n + 2) continue;
+    if (!best || s.max < best.max - 1e-9) best = s;
+  }
+  return best || scaleN(lo, hi, n);
+}
+function tickFmt(sc) {
+  if (sc.max >= 10000) {
+    const d = (sc.step / 1000) % 1 ? 1 : 0;
+    return v => v === 0 ? "0" : fmt(v / 1000, d) + "K";
+  }
+  const d = sc.step < 1 ? (sc.step < 0.1 ? 2 : 1) : (sc.step % 1 ? 1 : 0);
+  return v => fmt(v, v === 0 ? 0 : d);
+}
+/* 1024 → 1K, 262144 → 256K, 250000 → 250K, 1048576 → 1M */
+function depthLabel(d) {
+  if (d >= 1e6 && d % 1e6 === 0) return d / 1e6 + "M";
+  if (d >= 1000 && d % 1000 === 0) return d / 1000 + "K";
+  if (d >= 1048576 && d % 1048576 === 0) return d / 1048576 + "M";
+  if (d >= 1024 && d % 1024 === 0) return d / 1024 + "K";
+  if (d >= 1e6) return fmt(d / 1e6, d % 1e6 ? 1 : 0) + "M";
+  if (d >= 1000) return fmt(d / 1000, d >= 10000 || d % 1000 === 0 ? 0 : 1) + "K";
+  return String(d);
+}
+
+/* --- tooltip --- */
+function tipFor(b) {
+  if (!b._tip) { b._tip = document.createElement("div"); b._tip.className = "tip";
+                 b.appendChild(b._tip); }
+  return b._tip;
+}
+function showTip(b, x, y, html) {
+  const t = tipFor(b); t.innerHTML = html; t.classList.add("on");
+  let left = x + 16;
+  if (left + t.offsetWidth > b.clientWidth) left = x - t.offsetWidth - 16;
+  t.style.left = Math.max(0, left) + "px";
+  t.style.top = Math.max(-6, y - t.offsetHeight / 2) + "px";
+}
+const hideTip = b => { if (b._tip) b._tip.classList.remove("on"); };
+const row = (color, name, val) =>
+  `<div class="row"><span class="nm">${color
+    ? `<span class="swatch" style="background:${color}"></span>` : ""}${name}</span><b>${val}</b></div>`;
+const sep = '<div class="sep"></div>';
+
+/* Charts draw at the box's real pixel width (so type stays one size at any
+   width) and redraw when it changes. */
+function mount(id, draw) {
+  const b = box(id); if (!b) return;
+  let w = 0;
+  const render = () => {
+    const nw = Math.floor(b.clientWidth);
+    if (nw < 60 || nw === w) return;
+    w = nw;
+    const old = b.querySelector("svg"); if (old) old.remove();
+    hideTip(b);
+    b.insertBefore(draw(b, nw), b.firstChild);
+  };
+  render();
+  if ("ResizeObserver" in window) {
+    let raf = 0;
+    new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(render); })
+      .observe(b);
+  }
+}
+
+/* A bar growing from the left baseline: square at the base, 4px round at the data end. */
+function hbarPath(x0, y, w, h) {
+  w = Math.max(w, 1.5);
+  const r = Math.min(4, h / 2, w);
+  return `M${x0},${y}H${x0 + w - r}A${r},${r} 0 0 1 ${x0 + w},${y + r}` +
+         `V${y + h - r}A${r},${r} 0 0 1 ${x0 + w - r},${y + h}H${x0}Z`;
+}
+
+/* --- ranked horizontal rows: bars, or a floating range, plus an optional
+       per-pass strip under each row --- */
+function rows(b, W, o) {
+  const R = o.rows, n = R.length;
+  const L = Math.max(1, ...R.map(r => r.bars ? r.bars.length : 1));
+  const strip = R.some(r => r.passes && r.passes.length);
+  const BH = L > 1 ? 9 : 12, LG = 4, PADY = 6, SH = strip ? 11 : 0;
+  const RH = Math.max(o.rowH || 0, PADY * 2 + L * BH + (L - 1) * LG + SH);
+  const labW = Math.ceil(Math.min(W * 0.4, Math.max(...R.map(r => textW(r.label, FONT.lab)))) + 16);
+  const valW = Math.ceil(Math.max(textW(o.unit || "", FONT.tick),
+                                  ...R.flatMap(r => r.vals.map(v => textW(v, FONT.val))))) + 20;
+  const M = { t: 22, r: valW, b: 22, l: labW };
+  const iw = Math.max(40, W - M.l - M.r), plotB = M.t + n * RH;
+  const H = plotB + M.b;
+  const sc = scale(0, o.max, iw < 280 ? 3 : 6), tf = tickFmt(sc);
+  const X = v => M.l + (iw * (v - sc.min)) / (sc.max - sc.min);
+  const svg = el("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+                          "aria-label": o.aria });
+  const hb = el("rect", { class: "hoverband", x: 0, width: W, height: RH, rx: 6, opacity: 0 });
+  svg.appendChild(hb);
+  sc.ticks.forEach(t => {
+    svg.appendChild(el("line", { x1: X(t), x2: X(t), y1: M.t - 4, y2: plotB,
+                                 class: t === sc.min ? "baseline" : "gridline" }));
+    svg.appendChild(el("text", { x: X(t), y: plotB + 17, class: "tick", "text-anchor": "middle" },
+                       tf(t)));
+  });
+  if (o.unit) svg.appendChild(el("text", { x: W - 2, y: M.t - 10, class: "axtitle",
+                                           "text-anchor": "end" }, o.unit.toUpperCase()));
+  const hits = [];
+  R.forEach((r, i) => {
+    const y0 = M.t + i * RH, cy = y0 + PADY, laneH = L * BH + (L - 1) * LG;
+    svg.appendChild(el("text", { x: M.l - 12, y: cy + laneH / 2 + 4.5, class: "lab",
+                                 "text-anchor": "end" }, r.label));
+    if (r.range) {
+      const { lo, md, hi } = r.range;
+      if (has(lo) && has(hi)) {
+        svg.appendChild(el("rect", { x: X(lo), y: cy, width: Math.max(4, X(hi) - X(lo)),
+                                     height: BH, rx: 4, fill: "var(--s1-mid)" }));
+        if (has(md)) svg.appendChild(el("line", { x1: X(md), x2: X(md), y1: cy - 3, y2: cy + BH + 3,
+          stroke: "var(--ink)", "stroke-width": 2, "stroke-linecap": "round" }));
+      }
+    } else {
+      r.bars.forEach((bar, k) => {
+        if (!has(bar.v)) return;
+        svg.appendChild(el("path", { d: hbarPath(X(0), cy + k * (BH + LG), X(bar.v) - X(0), BH),
+                                     fill: bar.color }));
+      });
+    }
+    r.vals.forEach((v, k) => svg.appendChild(el("text", {
+      x: W - 2, y: cy + k * (BH + LG) + BH / 2 + 4, "text-anchor": "end",
+      class: k ? "val dim" : "val" }, v)));
+    const p = r.passes || [];
+    if (p.length) {
+      const sy = cy + laneH + 7.5;
+      if (p.length > 1) svg.appendChild(el("line", { x1: X(p[0]), x2: X(p[p.length - 1]),
+                                                     y1: sy, y2: sy, class: "strack" }));
+      p.forEach(v => svg.appendChild(el("circle", { cx: X(v), cy: sy, r: 2.6, class: "sdot" })));
+    }
+    const hit = el("rect", { x: 0, y: y0, width: W, height: RH, fill: "transparent" });
+    hit.style.cursor = "crosshair";
+    hit.addEventListener("pointerenter", () => {
+      hb.setAttribute("y", y0); hb.setAttribute("opacity", 1);
+      showTip(b, Math.min(X(has(r.anchor) ? r.anchor : sc.min), M.l + iw), y0 + RH / 2, r.tip);
+    });
+    hit.addEventListener("pointerleave", () => { hb.setAttribute("opacity", 0); hideTip(b); });
+    hits.push(hit);
+  });
+  if (has(o.ref)) {
+    const x = X(o.ref);
+    svg.appendChild(el("line", { x1: x, x2: x, y1: M.t - 6, y2: plotB, class: "refline" }));
+    const tw = textW(o.refLabel, FONT.tick);
+    const tx = Math.min(Math.max(x, M.l + tw / 2), M.l + iw - tw / 2);
+    svg.appendChild(el("text", { x: tx, y: M.t - 10, class: "reflab", "text-anchor": "middle" },
+                       o.refLabel));
+  }
+  hits.forEach(h => svg.appendChild(h));
+  return svg;
+}
+
+/* --- stacked bar per row: a reused (cached) segment + a freshly prefilled
+       segment, prompt total at the right --- */
+function stacks(b, W, o) {
+  const R = o.rows, n = R.length;
+  const BH = 12, PADY = 6, RH = Math.max(o.rowH || 0, PADY * 2 + BH);
+  const labW = Math.ceil(Math.min(W * 0.4,
+    Math.max(...R.map(r => textW(r.label, FONT.lab)))) + 16);
+  const valW = Math.ceil(Math.max(textW(o.unit || "", FONT.tick),
+    ...R.map(r => textW(r.val, FONT.val)))) + 20;
+  const M = { t: 22, r: valW, b: 22, l: labW };
+  const iw = Math.max(40, W - M.l - M.r), plotB = M.t + n * RH;
+  const H = plotB + M.b;
+  const sc = scale(0, o.max, iw < 280 ? 3 : 6);
+  const X = v => M.l + (iw * (v - sc.min)) / (sc.max - sc.min);
+  const svg = el("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+                          "aria-label": o.aria });
+  const hb = el("rect", { class: "hoverband", x: 0, width: W, height: RH, rx: 6, opacity: 0 });
+  svg.appendChild(hb);
+  sc.ticks.forEach(t => {
+    svg.appendChild(el("line", { x1: X(t), x2: X(t), y1: M.t - 4, y2: plotB,
+                                 class: t === sc.min ? "baseline" : "gridline" }));
+    svg.appendChild(el("text", { x: X(t), y: plotB + 17, class: "tick", "text-anchor": "middle" },
+                       depthLabel(t)));
+  });
+  if (o.unit) svg.appendChild(el("text", { x: W - 2, y: M.t - 10, class: "axtitle",
+                                           "text-anchor": "end" }, o.unit.toUpperCase()));
+  const hits = [];
+  R.forEach((r, i) => {
+    const y0 = M.t + i * RH, cy = y0 + PADY;
+    svg.appendChild(el("text", { x: M.l - 12, y: cy + BH / 2 + 4.5, class: "lab",
+                                 "text-anchor": "end" }, r.label));
+    const c = has(r.cached) ? r.cached : 0;
+    if (has(r.prompt)) {
+      if (c > 0) svg.appendChild(el("rect", { x: X(0), y: cy,
+        width: Math.max(2, X(c) - X(0)), height: BH, rx: 1.5, fill: "var(--s1-band)" }));
+      if (r.prompt - c > 0) svg.appendChild(el("rect", { x: X(c), y: cy,
+        width: Math.max(2, X(r.prompt) - X(c)), height: BH, rx: 1.5, fill: "var(--s2)" }));
+    }
+    svg.appendChild(el("text", { x: W - 2, y: cy + BH / 2 + 4, "text-anchor": "end",
+                                 class: "val" }, r.val));
+    const hit = el("rect", { x: 0, y: y0, width: W, height: RH, fill: "transparent" });
+    hit.style.cursor = "crosshair";
+    hit.addEventListener("pointerenter", () => {
+      hb.setAttribute("y", y0); hb.setAttribute("opacity", 1);
+      showTip(b, Math.min(X(has(r.prompt) ? r.prompt : sc.min), M.l + iw), y0 + RH / 2, r.tip);
+    });
+    hit.addEventListener("pointerleave", () => { hb.setAttribute("opacity", 0); hideTip(b); });
+    hits.push(hit);
+  });
+  hits.forEach(h => svg.appendChild(h));
+  return svg;
+}
+
+/* --- line chart: zero-based, optional band, washed area for a lone series,
+       end labels, crosshair --- */
+function lines(b, W, o) {
+  const n = o.x.length, S = o.series, multi = S.length > 1;
+  /* A band may skip points (the cache chart leaves turn 1 off its TTFT line);
+     draw it over the indices that have both edges. */
+  const bandIdx = o.band ? o.band.lo.map((v, i) => i)
+    .filter(i => has(o.band.lo[i]) && has(o.band.hi[i])) : [];
+  const bandOk = bandIdx.length > 1;
+  /* Optional right axis: series flagged `axis: 2` get their own scale and
+     tick column, so two unlike quantities can share one plot honestly. */
+  const leftS = S.filter(s => s.axis !== 2), rightS = S.filter(s => s.axis === 2);
+  const all = leftS.flatMap(s => s.v)
+    .concat(bandOk ? o.band.hi.filter(has) : []).filter(has);
+  const sc = scale(0, Math.max(...all), 4), tf = tickFmt(sc);
+  const scR = rightS.length
+    ? scale(0, Math.max(...rightS.flatMap(s => s.v).filter(has)), 4) : null;
+  const tfR = scR ? tickFmt(scR) : null;
+  const ends = S.map(s => has(s.v[n - 1]) ? (s.endFmt || o.endFmt)(s.v[n - 1]) : "");
+  const endW = Math.max(...ends.map((t, k) =>
+    Math.max(textW(t, FONT.end), multi ? textW(S[k].name, FONT.tick) : 0))) + 18;
+  const rTickW = scR ? Math.max(...scR.ticks.map(t => textW(tfR(t), FONT.tick))) + 12 : 0;
+  const H = o.height || 270;
+  const M = { t: 28, r: Math.ceil(endW + rTickW),
+              b: 44, l: Math.ceil(Math.max(...sc.ticks.map(t => textW(tf(t), FONT.tick)))) + 14 };
+  const iw = Math.max(40, W - M.l - M.r), ih = H - M.t - M.b;
+  const X = i => M.l + (n === 1 ? iw / 2 : (iw * i) / (n - 1));
+  const Y = v => M.t + ih - (ih * (v - sc.min)) / (sc.max - sc.min);
+  const YR = v => scR ? M.t + ih - (ih * (v - scR.min)) / (scR.max - scR.min) : Y(v);
+  const Yfor = s => s.axis === 2 ? YR : Y;
+  const endX = X(n - 1) + 10 + rTickW;
+  const svg = el("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+                          "aria-label": o.aria });
+  sc.ticks.forEach(t => {
+    svg.appendChild(el("line", { x1: M.l, x2: M.l + iw, y1: Y(t), y2: Y(t),
+                                 class: t === sc.min ? "baseline" : "gridline" }));
+    svg.appendChild(el("text", { x: M.l - 10, y: Y(t) + 3.5, class: "tick", "text-anchor": "end" },
+                       tf(t)));
+  });
+  svg.appendChild(el("text", { x: M.l, y: M.t - 14, class: "axtitle" }, o.yTitle));
+  if (scR) {
+    scR.ticks.forEach(t => svg.appendChild(el("text",
+      { x: M.l + iw + 10, y: YR(t) + 3.5, class: "tick", "text-anchor": "start" }, tfR(t))));
+    svg.appendChild(el("text", { x: M.l + iw, y: M.t - 14, class: "axtitle",
+                                 "text-anchor": "end" }, o.yTitle2 || ""));
+  }
+  /* thin the x labels when they would collide */
+  const lw = Math.max(...o.x.map(s => textW(s, FONT.tick))) + 10;
+  const every = n > 1 ? Math.max(1, Math.ceil(lw / (iw / (n - 1)))) : 1;
+  o.x.forEach((lab, i) => {
+    const last = i === n - 1;
+    if (!last && (i % every || (n - 1 - i < every && (n - 1) % every))) return;
+    svg.appendChild(el("text", { x: X(i), y: M.t + ih + 18, class: "tick", "text-anchor": "middle" },
+                       lab));
+  });
+  if (o.xTitle) svg.appendChild(el("text", { x: M.l + iw, y: H - 6, class: "axtitle",
+                                             "text-anchor": "end" }, o.xTitle));
+  const pathOf = (v, Yf) => { let d = "", pen = false;
+    v.forEach((y, i) => { if (!has(y)) { pen = false; return; }
+      d += (pen ? "L" : "M") + X(i).toFixed(1) + " " + Yf(y).toFixed(1); pen = true; });
+    return d; };
+  if (bandOk) {
+    const up = bandIdx.map((idx, k) => (k ? "L" : "M") + X(idx) + " " + Y(o.band.hi[idx])).join(" ");
+    const dn = [...bandIdx].reverse().map(idx => "L" + X(idx) + " " + Y(o.band.lo[idx])).join(" ");
+    svg.appendChild(el("path", { d: up + " " + dn + " Z", fill: o.band.fill, stroke: "none" }));
+  }
+  const defs = el("defs", {}); svg.appendChild(defs);
+  S.forEach((s, k) => {
+    if (s.wash && s.v.every(has)) {
+      const gid = `g-${o.id}-${k}`;
+      const g = el("linearGradient", { id: gid, x1: 0, y1: 0, x2: 0, y2: 1 });
+      g.appendChild(el("stop", { offset: 0, "stop-color": s.color, "stop-opacity": 0.12 }));
+      g.appendChild(el("stop", { offset: 1, "stop-color": s.color, "stop-opacity": 0 }));
+      defs.appendChild(g);
+      svg.appendChild(el("path", { d: pathOf(s.v, Yfor(s)) + ` L${X(n - 1)} ${Yfor(s)(s.axis === 2 ? scR.min : sc.min)} L${X(0)} ${Yfor(s)(s.axis === 2 ? scR.min : sc.min)} Z`,
+                                   fill: `url(#${gid})` }));
+    }
+  });
+  S.forEach(s => {
+    svg.appendChild(el("path", { d: pathOf(s.v, Yfor(s)), fill: "none", stroke: s.color, "stroke-width": 2,
+                                 "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    s.v.forEach((v, i) => { if (has(v)) svg.appendChild(el("circle", {
+      cx: X(i), cy: Yfor(s)(v), r: 4, fill: s.color, stroke: "var(--surface)", "stroke-width": 2 })); });
+  });
+  /* end labels: value, plus the series name when there are several; a label
+     that would collide is dropped (the legend still names every series) */
+  const placed = [];
+  S.map((s, k) => ({ s, k, v: s.v[n - 1], y: has(s.v[n - 1]) ? Yfor(s)(s.v[n - 1]) : 0 }))
+    .filter(e => has(e.v))
+    .sort((a, b) => a.y - b.y).forEach(e => {
+      const y = e.y, need = multi ? 26 : 14;
+      if (placed.some(py => Math.abs(py - y) < need)) return;
+      placed.push(y);
+      svg.appendChild(el("text", { x: endX, y: y + 4, class: "endlab" }, ends[e.k]));
+      if (multi) svg.appendChild(el("text", { x: endX, y: y + 17, class: "endname" },
+                                     e.s.name));
+    });
+  const cross = el("line", { class: "cross", y1: M.t, y2: M.t + ih, opacity: 0 });
+  svg.appendChild(cross);
+  const focus = S.map(s => { const c = el("circle", { r: 5.5, fill: s.color, opacity: 0,
+    stroke: "var(--surface)", "stroke-width": 2.5 }); svg.appendChild(c); return c; });
+  const hit = el("rect", { x: M.l - 12, y: M.t, width: iw + 24, height: ih, fill: "transparent" });
+  hit.style.cursor = "crosshair";
+  svg.appendChild(hit);
+  hit.addEventListener("pointermove", ev => {
+    const rc = svg.getBoundingClientRect(), px = ev.clientX - rc.left;
+    let i = 0, best = Infinity;
+    for (let k = 0; k < n; k++) { const d = Math.abs(X(k) - px); if (d < best) { best = d; i = k; } }
+    cross.setAttribute("x1", X(i)); cross.setAttribute("x2", X(i)); cross.setAttribute("opacity", 1);
+    S.forEach((s, k) => { const v = s.v[i];
+      focus[k].setAttribute("opacity", has(v) ? 1 : 0);
+      if (has(v)) { focus[k].setAttribute("cx", X(i)); focus[k].setAttribute("cy", Yfor(s)(v)); } });
+    const top = Math.min(...S.map(s => has(s.v[i]) ? Yfor(s)(s.v[i]) : Infinity));
+    showTip(b, X(i), isFinite(top) ? top : M.t, `<div class="th">${o.tipHead(i)}</div>` + o.tipBody(i));
+  });
+  hit.addEventListener("pointerleave", () => {
+    hideTip(b); cross.setAttribute("opacity", 0); focus.forEach(c => c.setAttribute("opacity", 0));
+  });
+  return svg;
+}
+
+const rangeTxt = (p, d) => p && p.length > 1 ? fmt(p[0], d) + " – " + fmt(p[p.length - 1], d) : "—";
+
+/* ------------------------------ build ------------------------------ */
+if (D.cats.length) {
+  /* fastest first; the latency chart beside it keeps the same order */
+  const ORDER = D.cats.map((_, i) => i).sort((a, b) =>
+    (has(D.decode[b]) ? D.decode[b] : -1) - (has(D.decode[a]) ? D.decode[a] : -1));
+  const P = D.decodePasses || [];
+  /* one row height for both category charts, so a category sits level across the pair */
+  const ROWH = 35;
+  mount("cb-decode", (b, W) => rows(b, W, {
+    aria: "Median decode throughput per category, with every pass marked beneath each bar.",
+    unit: "tok/s", max: maxOf([D.decode, P.flat(), [D.combined]]), rowH: ROWH,
+    ref: D.combined, refLabel: "combined " + fmt(D.combined, 1),
+    rows: ORDER.map(i => ({
+      label: D.cats[i], bars: [{ v: D.decode[i], color: "var(--s1)" }], passes: P[i] || [],
+      vals: [fmt(D.decode[i], 1)], anchor: D.decode[i],
+      tip: `<div class="th">${esc(D.cats[i])}</div>` +
+        row(null, "decode median", fmt(D.decode[i], 1) + " tok/s") +
+        row(null, "slowest – fastest", rangeTxt(P[i], 1)) + sep +
+        row(null, "±IQR", fmt(D.decodeIqr[i], 1)) +
+        row(null, "CV", fmt(D.cv[i], 1) + "%") +
+        row(null, "passes", D.runs[i]) }))
+  }));
+  if (D.batched) {
+    /* Paired bars, not a floating range: p50 and p99 can differ by two orders
+       of magnitude (a 17 ms rhythm against a 1.3 s stall), and a bar floating
+       between them collapses the p50 end onto the axis. */
+    mount("cb-itl", (b, W) => rows(b, W, {
+      aria: "Stream-update gap p50 and p99 by category.",
+      unit: "ms", max: maxOf([D.updP99, D.updP50]), rowH: ROWH,
+      rows: ORDER.map(i => ({
+        label: D.cats[i],
+        bars: [{ v: D.updP50[i], color: "var(--s1)" }, { v: D.updP99[i], color: "var(--s2)" }],
+        vals: [fmt(D.updP50[i], 1), fmt(D.updP99[i], 1)], anchor: D.updP99[i],
+        tip: `<div class="th">${esc(D.cats[i])}</div>` +
+          row("var(--s1)", "p50", fmt(D.updP50[i], 1) + " ms") +
+          row("var(--s2)", "p99", fmt(D.updP99[i], 1) + " ms") + sep +
+          row(null, "tok/update", fmt(D.tokPerUpd[i], 2)) +
+          row(null, "passes", D.runs[i]) }))
+    }));
+  } else {
+    mount("cb-itl", (b, W) => rows(b, W, {
+      aria: "Inter-token latency range per category, 1% low to 99% high.",
+      unit: "tok/s", max: maxOf([D.itlHigh]), rowH: ROWH,
+      rows: ORDER.map(i => ({
+        label: D.cats[i], range: { lo: D.itlLow[i], md: D.itlMed[i], hi: D.itlHigh[i] },
+        vals: [fmt(D.itlMed[i], 1)], anchor: D.itlHigh[i],
+        tip: `<div class="th">${esc(D.cats[i])}</div>` +
+          row(null, "99% high", fmt(D.itlHigh[i], 1) + " tok/s") +
+          row(null, "median", fmt(D.itlMed[i], 1) + " tok/s") +
+          row(null, "1% low", fmt(D.itlLow[i], 1) + " tok/s") + sep +
+          row(null, "spread", has(D.itlHigh[i]) && has(D.itlLow[i])
+            ? fmt(D.itlHigh[i] - D.itlLow[i], 1) + " tok/s" : "—") }))
+    }));
+  }
+}
+if (D.conc.levels.length > 1) {
+  const C = D.conc, CP = C.perPasses || [];
+  const head = i => C.levels[i] + " concurrent · " + C.ok[i] + "/" + C.req[i] + " ok";
+  const lo = CP.map(p => p.length ? p[0] : null), hi = CP.map(p => p.length ? p[p.length - 1] : null);
+  mount("cb-conc", (b, W) => lines(b, W, {
+    id: "conc", aria: "Aggregate and per-request throughput as concurrency rises.",
+    x: C.levels.map(String), xTitle: C.multiturn ? "CONCURRENT SESSIONS" : "CONCURRENT REQUESTS", yTitle: "DECODE TOK/S",
+    series: [{ name: "aggregate", v: C.agg, color: "var(--s1)", wash: true },
+             { name: "per request", v: C.per, color: "var(--s2)" }],
+    band: { lo: lo, hi: hi, fill: "var(--s2-wash)" },
+    endFmt: v => fmt(v, 1), tipHead: head,
+    tipBody: i => row("var(--s1)", "aggregate", fmt(C.agg[i], 1) + " tok/s") + sep +
+                  row("var(--s2)", "per-req median", fmt(C.per[i], 1) + " tok/s") +
+                  row(null, "per-req range", rangeTxt(CP[i], 1)) +
+                  row(null, "TTFT p50", fmt(C.t50[i], 1) + " ms")
+  }));
+  mount("cb-ttft", (b, W) => lines(b, W, {
+    id: "ttft", aria: "TTFT p50 and p99 by concurrency level.",
+    x: C.levels.map(String), xTitle: C.multiturn ? "CONCURRENT SESSIONS" : "CONCURRENT REQUESTS", yTitle: "TTFT (MS)",
+    series: [{ name: "p99", v: C.t99, color: "var(--s2)" },
+             { name: "p50", v: C.t50, color: "var(--s1)" }],
+    band: { lo: C.t50, hi: C.t99, fill: "var(--s2-wash)" },
+    endFmt: v => fmt(v, v < 100 ? 1 : 0), tipHead: head,
+    tipBody: i => row("var(--s2)", "p99", fmt(C.t99[i], 1) + " ms") +
+                  row("var(--s1)", "p50", fmt(C.t50[i], 1) + " ms") +
+                  (has(C.seed50[i]) ? sep +
+                    row(null, "seed TTFT p50", fmt(C.seed50[i], 1) + " ms") +
+                    row(null, "replay hit med", has(C.hit[i]) ? fmt(C.hit[i] * 100, 0) + "%" : "—")
+                   : "")
+  }));
+}
+if (D.pre.depths.length > 1) {
+  const Q = D.pre, QP = Q.passes || [];
+  mount("cb-prefill", (b, W) => lines(b, W, {
+    id: "pre", aria: "Prefill throughput by input depth.", height: 290,
+    x: Q.depths.map(depthLabel), xTitle: "TARGET INPUT DEPTH (TOKENS)", yTitle: "PREFILL TOK/S",
+    series: [{ name: "median", v: Q.med, color: "var(--s1)" }],
+    band: { lo: Q.low, hi: Q.high, fill: "var(--s1-band)" },
+    endFmt: v => fmt(v, 0),
+    tipHead: i => Q.depths[i].toLocaleString("en-US") + " target · " + fmt(Q.tok[i], 0) + " actual tok",
+    tipBody: i => row(null, "99% high", fmt(Q.high[i], 1)) +
+                  row(null, "median", fmt(Q.med[i], 1)) +
+                  row(null, "1% low", fmt(Q.low[i], 1)) + sep +
+                  row(null, "samples", QP[i] ? QP[i].length : "—") +
+                  row(null, "TTFT p50", fmt(Q.t50[i], 0) + " ms")
+  }));
+}
+if (D.mt.turns.length > 1) {
+  const MT = D.mt;
+  /* Turn 1 is off the TTFT line on purpose: at full cold-prefill cost it
+     stretches the axis until every warm turn reads as zero. The hit series
+     keeps turn 1, so the cold-to-warm jump is still the first thing seen. */
+  const offFirst = a => a.map((v, i) => i === 0 ? null : v);
+  mount("cb-cache", (b, W) => lines(b, W, {
+    id: "cache", aria: "Median time to first token and cache hit rate by conversation turn.", height: 290,
+    x: MT.turns.map(String), xTitle: "TURN", yTitle: "TTFT (MS)", yTitle2: "CACHE HIT (%)",
+    series: [{ name: "median TTFT", v: offFirst(MT.ttft50), color: "var(--s1)",
+               endFmt: v => fmt(v, v < 100 ? 1 : 0) }]
+      .concat(MT.reported ? [{ name: "cache hit", axis: 2, color: "var(--s2)",
+               v: MT.hit.map(v => has(v) ? v * 100 : null),
+               endFmt: v => fmt(v, 0) + "%" }] : []),
+    band: { lo: offFirst(MT.ttftLo), hi: offFirst(MT.ttftHi),
+            fill: "var(--s1-band)" },
+    endFmt: v => fmt(v, v < 100 ? 1 : 0),
+    tipHead: i => "Turn " + MT.turns[i] + " · " + fmt(MT.prompt[i], 0) + " prompt tok · " + MT.n[i] + " sessions",
+    tipBody: i => row(null, "TTFT p50", fmt(MT.ttft50[i], 1) + " ms") +
+                  row(null, "session range", fmt(MT.ttftLo[i], 1) + " – " + fmt(MT.ttftHi[i], 1) + " ms") + sep +
+                  row(null, "cached tok (med)", MT.reported ? fmt(MT.cached[i], 0) : "—") +
+                  row(null, "hit", MT.reported && has(MT.hit[i]) ? fmt(MT.hit[i] * 100, 0) + "%" : "—") +
+                  row(null, "noncached PP t/s", fmt(MT.noncached[i], 0))
+  }));
+}
+if (D.mt.turns.length > 1 && D.mt.reported) {
+  const MT = D.mt;
+  mount("cb-cache-stack", (b, W) => stacks(b, W, {
+    aria: "Prompt tokens per turn, split cached and newly prefilled.",
+    unit: "tokens", max: maxOf([MT.prompt]),
+    rows: MT.turns.map((t, i) => ({
+      label: String(t), cached: MT.cached[i], prompt: MT.prompt[i],
+      val: fmt(MT.prompt[i], 0),
+      tip: `<div class="th">Turn ${t}</div>` +
+        row(null, "prompt tokens", fmt(MT.prompt[i], 0)) + sep +
+        row("var(--s1)", "cached", fmt(MT.cached[i], 0)) +
+        row("var(--s2)", "new", has(MT.prompt[i]) && has(MT.cached[i])
+          ? fmt(MT.prompt[i] - MT.cached[i], 0) : "—") +
+        row(null, "hit", has(MT.hit[i]) ? fmt(MT.hit[i] * 100, 0) + "%" : "—") +
+        row(null, "TTFT p50", fmt(MT.ttft50[i], 1) + " ms") }))
+  }));
+}
+</script>
+</body>
+</html>

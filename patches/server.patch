@@ -1,0 +1,85 @@
+diff -ruN a/server/features/steering.py b/server/features/steering.py
+--- a/server/features/steering.py	2026-12-23 13:42:14.488049700 +0100
++++ b/server/features/steering.py	2026-12-23 13:42:14.507323600 +0100
+@@ -8,6 +8,8 @@
+ """
+ import ctypes
+ import json
++import os
++import re
+ 
+ _SIGS = {
+     "qe_set_steering": (ctypes.c_int, [ctypes.c_void_p, ctypes.c_int, ctypes.c_float]),
+@@ -79,18 +81,60 @@
+         return out
+ 
+ 
++def _tag_re():
++    t = os.environ.get("QE_STEER_TAG", "").strip()
++    if not t:
++        return None
++    t = re.escape(t)
++    return re.compile(r"(?im)^([ \t]*(?:\[[^\]\n]{1,60}\]:?[ \t]*)?)%s(?:[ \t]+|$)|\s+%s\s*\Z" % (t, t))
++
++
++def take_tag(body):
++    """[local patch] QE_STEER_TAG=!free: this word at the start of a line (or at the very end) of a user message asks for
++    the default vector until the next user message, tools or not. The word is cut from every user message in place, so
++    the model never sees it and the history reads the same with and without the vector. -> True: the last one has it."""
++    rx, on = _tag_re(), False
++    msgs = body.get("messages")
++    if rx is None or not isinstance(msgs, list):
++        return False
++    for m in msgs:
++        if not isinstance(m, dict) or m.get("role") != "user":
++            continue
++        c = m.get("content")
++        parts = [m] if isinstance(c, str) else [x for x in c if isinstance(x, dict) and x.get("type") == "text"] if isinstance(c, list) else []
++        if not parts:  # (tool results only: the same turn goes on)
++            continue
++        on = False
++        for x in parts:
++            k = "content" if x is m else "text"
++            if isinstance(x.get(k), str):
++                t, n = rx.subn(lambda g: g.group(1) or "", x[k])
++                if n:
++                    on = True
++                    if t.strip():  # (a message of the tag alone stays as it is)
++                        x[k] = t
++    return on
++
++
+ def resolve_steering(info, body):
+     """The request's "steering" field -> (vector index, scale, mode, lo, hi) for Engine.set_steering. Absent / true:
+     the server default (-2); false / null: off (-1); "name" or {"vector": name, "scale": s, "mode": "add"|"project",
+     "layers": [lo, hi]}: that vector; the scale multiplies the mode's sidecar scale, mode and layers default to the
+     sidecar's (the layers to the chosen mode's default range) and the layers must lie in the vector's file. info: the
+     engine's steer_info(). Raises ValueError (HTTP 400) for an unknown name or a bad value."""
++    tag = take_tag(body)
++    if tag and "steering" not in body and "ablate" not in body and info.get("default") is not None:
++        return DEFAULT
+     if "steering" not in body and isinstance(body.get("ablate"), bool) and info.get("vectors"):
+         # "ablate": true / false (the per-request switch of directional-ablation servers): an alias of "steering":
+         # true / false (the server default vector / off); "steering" wins when both are given; a server without
+         # vectors ignores it (review M2: no new HTTP 400 there)
+         body = dict(body, steering=body["ablate"])
+     if "steering" not in body:
++        # [local patch] QE_STEER_TOOLS_OFF=1: a request that offers tools runs without the default vector (it costs tool
++        # accuracy); "steering": true asks for it anyway
++        if body.get("tools") and os.environ.get("QE_STEER_TOOLS_OFF") == "1":
++            return OFF
+         return DEFAULT
+     if body["steering"] is True:
+         if info.get("default") is None:
+diff -ruN a/server/formats/tools.py b/server/formats/tools.py
+--- a/server/formats/tools.py	2026-12-23 13:42:14.544761000 +0100
++++ b/server/formats/tools.py	2026-12-23 13:42:14.563774600 +0100
+@@ -72,6 +72,8 @@
+         return json.loads(val)
+     except Exception:   # (ValueError; RecursionError on deep nesting)
+         pass
++    if val.strip() == "None" and "null" in types:   # local patch: a nullable string written as the Python literal
++        return None
+     if "string" in types:   # text is a valid value: no guessing
+         return val
+     v = val.strip()

@@ -1,0 +1,404 @@
+diff -ruN a/src/models/qfn/drafter_dfl.cuh b/src/models/qfn/drafter_dfl.cuh
+--- a/src/models/qfn/drafter_dfl.cuh	2026-12-23 13:42:14.338747900 +0100
++++ b/src/models/qfn/drafter_dfl.cuh	2026-12-23 13:42:14.420756000 +0100
+@@ -1070,6 +1070,19 @@
+     const bool ident = env_str("FLASH_DFLASH_CAL") && !strcmp(env_str("FLASH_DFLASH_CAL"), "identity");
+     for (int j = 0; j < ND; j++)
+         for (int i = 0; i <= CB; i++) a.cal[j][i] = ident ? (float)i / CB : cal[j][i];
++    // [local cal-file] FLASH_DFLASH_CALFILE: 7 x 11 numbers in (0, 1) (a line per draft position) instead of the table above
++    if (const char* fn = env_str("FLASH_DFLASH_CALFILE")) {
++        std::vector<float> v;
++        if (FILE* f = fopen(fn, "r")) {
++            float x;
++            while (fscanf(f, "%f", &x) == 1) v.push_back(x);
++            fclose(f);
++        }
++        bool ok = v.size() == (size_t)ND * (CB + 1);
++        for (float x : v) ok = ok && x > 0.f && x < 1.f;
++        if (ok) for (int j = 0; j < ND; j++) for (int i = 0; i <= CB; i++) a.cal[j][i] = v[(size_t)j * (CB + 1) + i];
++        if (p_.rank == 0) fprintf(stderr, "[flash] FLASH_DFLASH_CALFILE: %s\n", ok ? "acceptance table loaded" : "want 77 numbers in (0, 1), ignored");
++    }
+ }
+ #endif
+ 
+@@ -1201,6 +1214,12 @@
+     CUDA_CHECK(cudaMemcpyAsync(dfl_->cpos, &p0, 4, cudaMemcpyHostToDevice, st_));
+     dfl_ctx(rows, dfl_->cpos, 0);
+     CUDA_CHECK(cudaStreamSynchronize(st_));
++    // [local dfl-dump] training data: the whole prompt's taps and one block anchored at token 1000 right after it
++    static const bool dump = env_str("FLASH_DFLASH_DUMP") != nullptr;
++    if (dump && pos == 0 && n <= dfl_->tapcap) {
++        int dr[dfq::BLK];
++        dfl_first(1000, n, dr);
++    }
+ }
+ 
+ void Worker::dfl_first(int tok, int pos, int* drafts) {
+diff -ruN a/src/models/qfn/engine.h b/src/models/qfn/engine.h
+--- a/src/models/qfn/engine.h	2026-12-23 13:42:14.339747700 +0100
++++ b/src/models/qfn/engine.h	2026-12-23 13:42:14.466307300 +0100
+@@ -251,7 +251,7 @@
+ // lone prompt batches from this many rows take the sequence-parallel trunk with P2P exchanges (FLASH_PF_SP_MIN,
+ // Worker::pf_sp_min; [qfn-boot-det]: 3 cards 64 tokens 36.3 vs 34.7 ms plain, 96 39.8 vs 40.9, 200 56.9 vs 64.3)
+ constexpr int kPfSpMin = 80;
+-constexpr int MAXP = 17;                // rows of a deferred-commit forward (verify: 1 + drafts); prompts use prefill()                // rows per forward (decode / verify / prefill chunks): 8-token mma tiles x 4
++constexpr int MAXP = 25;                // rows of a deferred-commit forward (verify: 1 + drafts); prompts use prefill()                // rows per forward (decode / verify / prefill chunks): 8-token mma tiles x 4
+ constexpr float EPS = 1e-6f;
+ constexpr double THETA = 1e7;
+ constexpr int EOS = 248044;
+@@ -1458,6 +1458,11 @@
+     const int* ban_rows_ = nullptr;    // slot of every head row in a batched / multi-prompt head (nullptr: the bound slot)
+     void ban_bind(int s);              // bcur_d_ = s on st_ (ordered with the heads)
+     std::vector<int> ban_inv_;         // token -> this card's local row (-1: not on this card), built at the first ban
++    void script_guard_init();                              // [script-guard] FLASH_SCRIPT_GUARD_TAU / _CLS
++    void guard_apply(int m, int n, const int* map);
++    unsigned char* guard_cls_ = nullptr;
++    float guard_tau_ = 0.f;
++    float* guard_part_ = nullptr;
+     void ban_apply(int m, int n, const int* rows);  // ban_any_: the m head rows' banned tokens (logits_ width n) -> -inf
+     void ban_inv_init();               // builds ban_inv_ once (first ban / bias)
+     // [logit-bias] every slot's table on this card (d: allocated at its first bias; m: the map in it; on: in use) and the
+@@ -1771,7 +1776,14 @@
+     // ec_tick leaves them to ec_admit_late, run after the batched graph launch
+     void ec_admissions(std::vector<std::pair<int, int>>& copies, size_t nrest, int cap = -1);
+     void ec_issue(const std::vector<int>& killed, const std::vector<std::pair<int, int>>& copies);
+-    void ec_admit_late();
++    void ec_admit_late(int cap = -1);
++    // [local ec-hold] FLASH_EC_HOLD: admissions picked after launch N are copied while launch N + 1 runs: their victims are out of
++    // the table that N + 1 reads, so the copies need not wait for a launch's end (they filled the idle gap between two steps).
++    // ec_pend_ = 2: slot taken, copy not issued yet
++    void ec_hold_mark();
++    void ec_hold_issue();
++    std::vector<std::pair<int, int>> ec_held_;
++    cudaEvent_t ec_hev_ = nullptr;
+   public:
+     // [q4-ondemand] FLASH_EC_REFILL (cache slots that the KV takes back hand their groups to empty live slots on the card;
+     // empty live slots are refilled by decayed score in non-decode ticks): on where the expert cache runs without the disk
+diff -ruN a/src/models/qfn/kv_seq.cu b/src/models/qfn/kv_seq.cu
+--- a/src/models/qfn/kv_seq.cu	2026-12-23 13:42:14.364496600 +0100
++++ b/src/models/qfn/kv_seq.cu	2026-12-23 13:42:14.464800600 +0100
+@@ -234,6 +234,7 @@
+     lp_slot_.assign(ns, 0);
+     lp_host_.assign(ns, nullptr);
+     mask_d_ = (unsigned*)dalloc((size_t)MASK_ROWS * MASK_WORDS * 4);
++    script_guard_init();
+     // [q4-grammar-batch] (review M1) the mask rows of constrained segments in a batched step, at start-up (counted, never
+     // a cudaMalloc while serving): the last stage's head applies them (TP: every rank)
+     if (p_.last()) mpool_d_ = (unsigned*)dalloc((size_t)MAXM * MASK_WORDS * 4);
+diff -ruN a/src/models/qfn/prefill_batch.cuh b/src/models/qfn/prefill_batch.cuh
+--- a/src/models/qfn/prefill_batch.cuh	2026-12-23 13:42:14.372544800 +0100
++++ b/src/models/qfn/prefill_batch.cuh	2026-12-23 13:42:14.449786400 +0100
+@@ -1282,8 +1282,11 @@
+     static const int hks = env_int("FLASH_HCD_KS", 2);
+     // [q4pp-1r] 1-rank pipeline stages too (FLASH_PP_1R=0: their old overlapped path); their hop runs outside the graph
+     static const bool stage_on = env_int("FLASH_PP_1R", 1) != 0;
++    // [local pf1r-steer] a loaded steering vector no longer turns this trunk off (trunk_batch_1r steers each layer output);
++    // FLASH_PF1R_STEER=0: as before
++    static const bool steer_ok = env_int("FLASH_PF1R_STEER", 1) != 0;
+     if (p_.pp() ? !stage_on : (!p_.first() || !p_.last())) return false;
+-    if (!on || p_.ngpu != 1 || pfm_ || detpart_ || dbgh_ || nfl_d_ || steer_w_ || hcpf != 2 || hks == 4 ||
++    if (!on || p_.ngpu != 1 || pfm_ || detpart_ || dbgh_ || nfl_d_ || (steer_w_ && !steer_ok) || hcpf != 2 || hks == 4 ||
+         g_kchk || n <= DECM)
+         return false;
+     for (const Layer& L : L_) if (L.here && (!L.hca.uq || !L.hcm.uq)) return false;
+@@ -1390,6 +1393,9 @@
+             CUDA_CHECK(cudaStreamWaitEvent(dst_, pfs_used_[li & 1], 0));
+             pfs_copy(li + 2);
+         }
++        // [local pf1r-steer] the layer output is R + inj * part: k_steer applies that update to the rows it steers and
++        // zeroes their part, so the next HC read's update adds 0 there; rows without a vector are left as they are
++        steer(li, n, nullptr, st_, Rb, injb, partb);
+         pend = true;
+     }
+     if (pend) k_hc_write<<<n, 512, 0, st_>>>(Rb, injb, partb);
+diff -ruN a/src/models/qfn/step.cuh b/src/models/qfn/step.cuh
+--- a/src/models/qfn/step.cuh	2026-12-23 13:42:14.376547300 +0100
++++ b/src/models/qfn/step.cuh	2026-12-23 13:42:14.453801600 +0100
+@@ -121,6 +121,148 @@
+     if (mrows_) k_mask_rows<<<dim3(32, m), 256, 0, st_>>>(logits_, n, map, mpool_d_, MASK_WORDS, mrows_);
+ }
+ 
++// [script-guard] (local patch 2026-12-22) Qwen4 drops single English / Chinese words into Russian prose. Per target row, after the
++// masks: when the Cyrillic tokens (class 1) hold at least tau of the probability mass, the tokens of other scripts (class 2) -> -inf.
++// Code, names and tool calls keep their Latin tokens: there Cyrillic holds almost nothing. FLASH_SCRIPT_GUARD_TAU > 0 and
++// FLASH_SCRIPT_GUARD_CLS=<file of VOCAB bytes> turn it on. One block of 1024 threads per row; map: local row -> token id.
++__global__ void __launch_bounds__(1024) k_script_guard(float* __restrict__ logits, int n, const int* __restrict__ map,
++                                                       const unsigned char* __restrict__ cls, float tau) { QE_IDLE_PROBE_SITE;
++    float* l = logits + (size_t)blockIdx.x * n;
++    __shared__ float wa[32], wb[32];
++    __shared__ float gmax;
++    __shared__ int on;
++    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
++    float m = -INFINITY;
++    for (int i = threadIdx.x; i < n; i += 1024) m = fmaxf(m, l[i]);
++    for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_down_sync(0xffffffffu, m, o));
++    if (lane == 0) wa[warp] = m;
++    __syncthreads();
++    if (threadIdx.x == 0) {
++        float g = wa[0];
++        for (int i = 1; i < 32; i++) g = fmaxf(g, wa[i]);
++        gmax = g;
++    }
++    __syncthreads();
++    const float g = gmax;
++    float all = 0.f, cyr = 0.f;
++    for (int i = threadIdx.x; i < n; i += 1024) {
++        const float d = l[i] - g;
++        if (d < -18.f) continue;
++        const float e = __expf(d);
++        all += e;
++        const int t = map ? map[i] : i;
++        if (t >= 0 && t < VOCAB && cls[t] == 1) cyr += e;
++    }
++    for (int o = 16; o > 0; o >>= 1) {
++        all += __shfl_down_sync(0xffffffffu, all, o);
++        cyr += __shfl_down_sync(0xffffffffu, cyr, o);
++    }
++    if (lane == 0) wa[warp] = all, wb[warp] = cyr;
++    __syncthreads();
++    if (threadIdx.x == 0) {
++        float sa = 0.f, sc = 0.f;
++        for (int i = 0; i < 32; i++) sa += wa[i], sc += wb[i];
++        on = sa > 0.f && sc >= tau * sa;
++    }
++    __syncthreads();
++    if (!on) return;
++    for (int i = threadIdx.x; i < n; i += 1024) {
++        const int t = map ? map[i] : i;
++        if (t >= 0 && t < VOCAB && cls[t] == 2) l[i] = -INFINITY;
++    }
++}
++// [script-guard v2] the same rule with GUARD_B blocks per row (one block per row held a decode step ~100 us): each block sums its
++// slice of the row relative to the slice's own maximum, the second kernel joins the slices, decides and masks its slice
++constexpr int GUARD_B = 16, GUARD_ROWS = 512;
++__global__ void __launch_bounds__(512) k_guard_sum(const float* __restrict__ logits, int n, const int* __restrict__ map,
++                                                   const unsigned char* __restrict__ cls, float* __restrict__ part) { QE_IDLE_PROBE_SITE;
++    const float* l = logits + (size_t)blockIdx.y * n;
++    const int i0 = (int)((long long)n * blockIdx.x / GUARD_B), i1 = (int)((long long)n * (blockIdx.x + 1) / GUARD_B);
++    __shared__ float wa[16], wb[16];
++    __shared__ float gmax;
++    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
++    float m = -INFINITY;
++    for (int i = i0 + threadIdx.x; i < i1; i += 512) m = fmaxf(m, l[i]);
++    for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_down_sync(0xffffffffu, m, o));
++    if (lane == 0) wa[warp] = m;
++    __syncthreads();
++    if (threadIdx.x == 0) {
++        float g = wa[0];
++        for (int i = 1; i < 16; i++) g = fmaxf(g, wa[i]);
++        gmax = g;
++    }
++    __syncthreads();
++    const float g = gmax;
++    float all = 0.f, cyr = 0.f;
++    if (g > -INFINITY)
++        for (int i = i0 + threadIdx.x; i < i1; i += 512) {
++            const float d = l[i] - g;
++            if (d < -18.f) continue;
++            const float e = __expf(d);
++            all += e;
++            const int t = map ? map[i] : i;
++            if (t >= 0 && t < VOCAB && cls[t] == 1) cyr += e;
++        }
++    for (int o = 16; o > 0; o >>= 1) {
++        all += __shfl_down_sync(0xffffffffu, all, o);
++        cyr += __shfl_down_sync(0xffffffffu, cyr, o);
++    }
++    if (lane == 0) wa[warp] = all, wb[warp] = cyr;
++    __syncthreads();
++    if (threadIdx.x == 0) {
++        float sa = 0.f, sc = 0.f;
++        for (int i = 0; i < 16; i++) sa += wa[i], sc += wb[i];
++        float* p = part + ((size_t)blockIdx.y * GUARD_B + blockIdx.x) * 4;
++        p[0] = g, p[1] = sa, p[2] = sc;
++    }
++}
++__global__ void __launch_bounds__(512) k_guard_mask(float* __restrict__ logits, int n, const int* __restrict__ map,
++                                                    const unsigned char* __restrict__ cls, const float* __restrict__ part, float tau) { QE_IDLE_PROBE_SITE;
++    const float* p = part + (size_t)blockIdx.y * GUARD_B * 4;
++    float g = -INFINITY, sa = 0.f, sc = 0.f;
++    for (int b = 0; b < GUARD_B; b++) g = fmaxf(g, p[b * 4]);
++    for (int b = 0; b < GUARD_B; b++) {
++        const float d = p[b * 4] - g;
++        if (!(d >= -18.f)) continue;
++        const float e = __expf(d);
++        sa += e * p[b * 4 + 1], sc += e * p[b * 4 + 2];
++    }
++    if (!(sa > 0.f && sc >= tau * sa)) return;
++    float* l = logits + (size_t)blockIdx.y * n;
++    const int i0 = (int)((long long)n * blockIdx.x / GUARD_B), i1 = (int)((long long)n * (blockIdx.x + 1) / GUARD_B);
++    for (int i = i0 + threadIdx.x; i < i1; i += 512) {
++        const int t = map ? map[i] : i;
++        if (t >= 0 && t < VOCAB && cls[t] == 2) l[i] = -INFINITY;
++    }
++}
++void Worker::script_guard_init() {  // before any graph capture (set_slots / load); one card only
++    const char* f = env_str("FLASH_SCRIPT_GUARD_CLS");
++    const float tau = (float)env_double("FLASH_SCRIPT_GUARD_TAU", 0.0);
++    if (!f || tau <= 0.f) return;
++    CHECK(p_.ngpu == 1, "script guard: one card only");
++    std::vector<unsigned char> h(VOCAB);
++    FILE* fp = fopen(f, "rb");
++    CHECK(fp, "script guard: cannot open %s", f);
++    const size_t got = fread(h.data(), 1, h.size(), fp);
++    fclose(fp);
++    CHECK(got == h.size(), "script guard: %s has %zu bytes, not %d", f, got, (int)VOCAB);
++    CUDA_CHECK(cudaMalloc(&guard_cls_, h.size()));
++    CUDA_CHECK(cudaMemcpy(guard_cls_, h.data(), h.size(), cudaMemcpyHostToDevice));
++    CUDA_CHECK(cudaMalloc(&guard_part_, (size_t)GUARD_ROWS * GUARD_B * 4 * sizeof(float)));
++    guard_tau_ = tau;
++    fprintf(stderr, "[flash] script guard: tau %.2f, classes %s\n", tau, f);
++}
++void Worker::guard_apply(int m, int n, const int* map) {
++    if (!guard_cls_) return;
++    static const bool v2 = env_int("FLASH_SCRIPT_GUARD_V2", 1) != 0;
++    if (!v2 || m > GUARD_ROWS) {
++        k_script_guard<<<m, 1024, 0, st_>>>(logits_, n, map, guard_cls_, guard_tau_);
++        return;
++    }
++    k_guard_sum<<<dim3(GUARD_B, m), 512, 0, st_>>>(logits_, n, map, guard_cls_, guard_part_);
++    k_guard_mask<<<dim3(GUARD_B, m), 512, 0, st_>>>(logits_, n, map, guard_cls_, guard_part_, guard_tau_);
++}
++
+ // [tool-choice-ban] row r of a head (slot rows[r], or *cur for a single-sequence head): its banned local rows -> -inf
+ __global__ void k_ban_rows(float* __restrict__ logits, int n, int m, const int* __restrict__ rows, const int* __restrict__ cur,
+                            const int* __restrict__ tab, int ns) { QE_IDLE_PROBE_SITE;
+@@ -319,6 +461,7 @@
+     mask_rows_apply(m, nv, lmap_);
+     ban_apply(m, nv, banrows);
+     bias_apply(m, nv, banrows);
++    guard_apply(m, nv, lmap_);
+     h4_select(logits_, nv, m, kH4MaxR, h4ws_, st_);
+     h4_rescore_bf16(h4host_, x_, H, m, kH4MaxR, h4ws_, st_);
+     if (lpb_) lp_done(m, nv, lmap_, &h4ws_, kH4MaxR);  // (review L1: the rescored candidates' exact values)
+@@ -343,6 +486,7 @@
+     if (con_) k_mask_perm<<<dim3(32, m), 256, 0, st_>>>(logits_, nv, lmap_, mask_d_, MASK_WORDS);
+     ban_apply(m, nv, nullptr);  // (single sequence: the bound slot)
+     bias_apply(m, nv, nullptr);
++    guard_apply(m, nv, lmap_);
+     topk_local(logits_, nv, m, 0, cand_, st_);
+     k_remap_cand<<<(m * kTopK + 255) / 256, 256, 0, st_>>>(cand_, m * kTopK, lmap_);
+     allgather_small(cand_, m * kTopK * 2, cand_all_, comm_, p_.rank, ctr_, st_);
+@@ -420,6 +564,7 @@
+     mask_rows_apply(m, nv, lmap_);
+     ban_apply(m, nv, rs ? rs : rslot_);
+     bias_apply(m, nv, rs ? rs : rslot_);
++    guard_apply(m, nv, lmap_);
+     topk_local(logits_, nv, m, 0, cand_, st_);
+     k_remap_cand<<<(m * kTopK + 255) / 256, 256, 0, st_>>>(cand_, m * kTopK, lmap_);
+     allgather_small(cand_, m * kTopK * 2, cand_all_, comm_, p_.rank, ctr_, st_);
+@@ -739,6 +884,7 @@
+         mask_rows_apply(m, nv, map);
+         ban_apply(m, nv, ban_rows_);
+         bias_apply(m, nv, ban_rows_);
++        guard_apply(m, nv, map);
+         h4_select(logits_, nv, m, R, h4ws_, st_);
+         if (!msk && !ban_any_) bias_trim(m, R, h4r_, ban_rows_);
+         h4_rescore_bf16(h4host_, x_, H, m, R, h4ws_, st_);
+@@ -762,7 +908,7 @@
+     if (con_ && !draft) lp_copy(m);  // (the target head only: a draft head's logits are never read)
+     if (con_ && !draft) k_mask_perm<<<dim3(32, m), 256, 0, st_>>>(logits_, w.n, map, mask_d_, MASK_WORDS);
+     if (!draft) mask_rows_apply(m, w.n, map);
+-    if (!draft) ban_apply(m, w.n, ban_rows_), bias_apply(m, w.n, ban_rows_);
++    if (!draft) ban_apply(m, w.n, ban_rows_), bias_apply(m, w.n, ban_rows_), guard_apply(m, w.n, map);
+     if (draft && conf_head_) {  // [qfn-mtp-conf] + p(top-1) per row -> dconf_ (same token as argmax_local / final)
+         k_argmax_conf_local<<<m, 1024, 0, st_>>>(logits_, w.n, cpairs_, map, draft && dlm_.q ? dlm_real_ : w.n);
+         allgather_small(cpairs_, 4 * m, cpairs_all_, comm_, p_.rank, ctr_, st_);
+diff -ruN a/src/models/qfn/step_spec.cuh b/src/models/qfn/step_spec.cuh
+--- a/src/models/qfn/step_spec.cuh	2026-12-23 13:42:14.379054000 +0100
++++ b/src/models/qfn/step_spec.cuh	2026-12-23 13:42:14.456797900 +0100
+@@ -222,7 +222,12 @@
+             dfl_dirty();    // (the step's ring pass writes rows inside its graph)
+         }
+         conf_last_ = false;
+-        ec_tick(spos_ + kv + kd + 2, 0);
++        // [local late1] FLASH_EC_LATE1 (default 1; 0: in ec_tick): this step's admissions after its launch, as batched steps do
++        // (FLASH_EC_LATE): the scan and the copies' submission no longer hold the GPU idle; only where groups are read from changes
++        static const bool late1 = env_int("FLASH_EC_LATE1", 1) != 0;
++        static const bool hold = late1 && env_int("FLASH_EC_HOLD", 1) != 0 && p_.ngpu == 1;
++        ec_tick(spos_ + kv + kd + 2, 0, !late1);
++        if (hold) ec_hold_mark();
+         sel_on_ = spos_ + kv + kd + 2 > IDX_BUDGET + IDX_R - 1;
+         static const bool graphs = env_int("FLASH_GRAPH", 1);
+         if (lk_dfl_ && lkgate_h_) *lkgate_h_ = lkad_[cur_slot_].first > 0;  // [q4-lk-dfl-adapt] backing off: no lookup drafts this step
+@@ -256,6 +261,8 @@
+             CUDA_CHECK(cudaEventRecord(ev1_, st_));
+             led_launched(gl ? ge : nullptr);  // [r3-ledger]
+         }
++        if (hold) ec_hold_issue();
++        else if (late1) ec_admit_late(ec_maxcopy_);
+         dfl_mode_ = -1;
+         // ([q4-lk-dfl] a lookup step verified lookup drafts: kLkStep in place of the drafts' mode, no rate sample)
+         dfl_launch_.push_back({mode, lookup ? kLkStep : dfl_prev_mode_});
+diff -ruN a/src/models/qfn/tier_cache.cuh b/src/models/qfn/tier_cache.cuh
+--- a/src/models/qfn/tier_cache.cuh	2026-12-23 13:42:14.379585400 +0100
++++ b/src/models/qfn/tier_cache.cuh	2026-12-23 13:42:14.456797900 +0100
+@@ -1128,7 +1128,7 @@
+     }
+     // copies that landed: switch the table entries to the device slots
+     for (auto& sl : ec_slots_)
+-        if (sl.ci >= 0 && ec_pend_[sl.ci] && cudaEventQuery(sl.ev) == cudaSuccess) {
++        if (sl.ci >= 0 && ec_pend_[sl.ci] == 1 && cudaEventQuery(sl.ev) == cudaSuccess) {  // ([local ec-hold] 2: not issued)
+             ec_pend_[sl.ci] = 0;
+             {
+                 auto dl = dt_lock();  // ([disk-tier-r23fix] review L6)
+@@ -1179,10 +1179,11 @@
+             if (sl.live && !live) {
+                 if (lend) sl.prev = sl.ci;
+                 if (sl.ci >= 0) {
++                    const bool held = ec_pend_[sl.ci] == 2;  // [local ec-hold] nothing was copied into it: no move to another slot
+                     if (ec_pend_[sl.ci]) { CUDA_CHECK(cudaStreamWaitEvent(st_, sl.ev, 0)); ec_pend_[sl.ci] = 0; ec_st_.ev_kv_pend++; }
+                     // [q4-ondemand] a KV row reclaim (not a lend, not a state block): the group may move to an empty slot
+                     // (the wait above orders its landed copy before a device copy on st_)
+-                    if (ec_refill_ && !lend && sl.ss < 0) lost.push_back({s2, sl.ci});
++                    if (ec_refill_ && !lend && sl.ss < 0 && !held) lost.push_back({s2, sl.ci});
+                     ec_revert(sl.ci);
+                     ec_slot_of_[sl.ci] = -1;
+                     sl.ci = -1;
+@@ -1436,10 +1437,44 @@
+         ec_st_.copies += copies.size();
+     }
+ }
+-void Worker::ec_admit_late() {
++// [local ec-hold] before the graph launch: the point on st_ after which no launch reads the held slots' old groups (ec_tick has
++// queued the table without them, and earlier launches are done)
++void Worker::ec_hold_mark() {
++    if (ec_held_.empty()) return;
++    if (!ec_hev_) CUDA_CHECK(cudaEventCreateWithFlags(&ec_hev_, cudaEventDisableTiming));
++    CUDA_CHECK(cudaEventRecord(ec_hev_, st_));
++}
++// after the launch: the copies held since the previous launch, then this launch's picks are held
++void Worker::ec_hold_issue() {
++    if (!ec_n_ || ec_frozen_ || !ec_on_) return;
++    if (!ec_held_.empty()) {
++        CUDA_CHECK(cudaStreamWaitEvent(ec_cs_, ec_hev_, 0));
++        size_t k = 0;
++        for (auto& [s2, ci] : ec_held_) {
++            if (s2 >= (int)ec_slots_.size() || ec_pend_[ci] != 2 || ec_slot_of_[ci] != s2) continue;  // (taken back since)
++            EcSlot& sl = ec_slots_[s2];
++            if (!sl.live || sl.ci != ci) continue;
++            if (!ec_src_copy(sl.addr, ci, ec_cs_, false)) {
++                sl.ci = -1;
++                ec_slot_of_[ci] = -1;
++                ec_pend_[ci] = 0;
++                continue;
++            }
++            CUDA_CHECK(cudaEventRecord(sl.ev, ec_cs_));
++            ec_pend_[ci] = 1;
++            k++;
++        }
++        dt_pin_commit(ec_cs_);
++        ec_st_.copies += k;
++        ec_held_.clear();
++    }
++    ec_admissions(ec_held_, 0, ec_maxcopy_);
++    for (auto& [s2, ci] : ec_held_) ec_pend_[ci] = 2;
++}
++void Worker::ec_admit_late(int cap) {
+     if (!ec_n_ || ec_frozen_ || !ec_on_) return;  // (as ec_tick: no admissions then)
+     std::vector<std::pair<int, int>> copies;
+-    ec_admissions(copies, 0, ec_maxcopy_b_);  // (batched steps: their own copy cap)
++    ec_admissions(copies, 0, cap >= 0 ? cap : ec_maxcopy_b_);  // (batched steps: their own copy cap)
+     ec_issue({}, copies);
+ }
+ 

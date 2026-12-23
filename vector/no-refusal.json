@@ -1,0 +1,15 @@
+{
+ "name": "no-refusal",
+ "mode": "project",
+ "scale": 1.0,
+ "layer_range": [
+  1,
+  39
+ ],
+ "hidden_size": 2048,
+ "direction": "refusal direction per layer (1-39), taken unchanged from qwen4-35b-a3b-cvec-nht.gguf; how it was measured is not recorded in that file",
+ "effects": {
+  "intended": "removes the refusal direction from the residual stream; on the GSQ quant: 0 of 18 refusals, BFCL 1302 instead of 1327"
+ },
+ "vector_file_sha256": "a9d203aed38e0fc36fbaa2cfb5a91d8a45609d50cc1efa84fc594e0d92dae0de"
+}
